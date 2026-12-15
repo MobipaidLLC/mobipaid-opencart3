@@ -1,23 +1,34 @@
 <?php
+
 // Heading
-$_['heading_title']		      		= 'モビペイド設定';
-$_['text_mobipaid']	= '<a href="http://www.mobipaid.info" target="_blank"><img src="view/image/payment/mobipaid.png" alt="' . $_['heading_title'] . '" title="' . $_['heading_title'] . '" style="border: 1px solid #EEEEEE;" /></a>';
-$_['text_success']	= 'プラグインをインストールしたら、プラグインの設定に行き、Mobifaid開発者ポータルから受け取ったアクセスキーを入力する必要があります。
-また、出品者が参照番号タイプの POS Link を作成し、利用できる通貨を設定していることを確認してください。';
+$_['heading_title'] = 'Mobipaid';
+$_['text_mobipaid'] = '<a href="https://www.mobipaid.com" target="_blank" rel="noopener noreferrer"><img src="view/image/payment/mobipaid.png" alt="Mobipaid" title="Mobipaid" style="border: 1px solid #EEEEEE;" /></a>';
+$_['text_success'] = '拡張機能をインストールしたら、設定を開いて Mobipaid Merchant Portal のアクセスキーを入力してください。POS リンクの参照番号タイプが「顧客入力」で、販売に使う通貨が設定されていることを確認してください。';
 
 // Text
-$_['BACKEND_CH_PAYMENT']			= 'お支払い';
-$_['BACKEND_CH_SUCCESS']			= '成功:変更されました ' . $_['heading_title'] . ' 詳細.';
-$_['BACKEND_CH_EDIT']				= '[編集] ' . $_['heading_title'];
+$_['BACKEND_CH_PAYMENT'] = '決済';
+$_['BACKEND_CH_SUCCESS'] = '成功: Mobipaid の設定を変更しました。';
+$_['BACKEND_CH_EDIT'] = 'Mobipaid を編集';
 
 // Entry
-$_['BACKEND_CH_TITLE']  			= 'タイトル';
-$_['BACKEND_CH_DESCRIPTION']  		= '説明';
-$_['BACKEND_CH_ACCESS_KEY']  		= 'アクセスキー';
-$_['BACKEND_CH_STATUS']				= 'ステータス';
-$_['BACKEND_CH_ZONE']				= 'ジオゾーン';
-$_['BACKEND_CH_ORDER']        		= '並べ替え順序';
+$_['BACKEND_CH_TITLE'] = 'タイトル';
+$_['BACKEND_CH_DESCRIPTION'] = '説明';
+$_['BACKEND_CH_ACCESS_KEY'] = 'アクセスキー';
+$_['BACKEND_CH_ACCESS_KEY_HELP'] = 'Mobipaid Merchant Portal の API アクセスキー。mp_test_ で始まるキーはサンドボックスを使用します。';
+$_['BACKEND_CH_ACCESS_KEY_SAVED'] = '保存済みです。現在のキーを使い続ける場合は空欄のままにしてください。';
+$_['BACKEND_CH_PROCESSING_STATUS'] = '支払い済み注文のステータス';
+$_['BACKEND_CH_FAILED_STATUS'] = '失敗した注文のステータス';
+$_['BACKEND_CH_REFUND_STATUS'] = '返金注文のステータス';
+$_['BACKEND_CH_REFUND_STATUS_HELP'] = '注文をこのステータスに変更すると、Mobipaid の支払いが全額返金されます。';
+$_['BACKEND_CH_DEBUG'] = 'デバッグログ';
+$_['BACKEND_CH_DEBUG_HELP'] = '支払いの詳細を OpenCart のログフォルダーの mobipaid.log に書き込みます。キー、トークン、個人データは伏せ字になります。';
+$_['BACKEND_CH_STATUS'] = 'ステータス';
+$_['BACKEND_CH_ZONE'] = '地域ゾーン';
+$_['BACKEND_CH_ORDER'] = '並び順';
 
 // Error
-$_['ERROR_PERMISSION']	      		= '警告:修正する権限がありません ' . $_['heading_title'];
-$_['ERROR_MANDATORY'] 				= 'が必要です。このフィールドにご記入ください。';
+$_['ERROR_PERMISSION'] = '警告: Mobipaid を変更する権限がありません。';
+$_['ERROR_MANDATORY'] = 'は必須です。';
+$_['ERROR_ACCESS_KEY'] = 'アクセスキーが有効な Mobipaid アクセスキーではありません。';
+$_['ERROR_ORDER_STATUS'] = '有効な注文ステータスを選択してください。';
+$_['ERROR_FORM'] = '警告: フォームにエラーがないか確認してください。';
