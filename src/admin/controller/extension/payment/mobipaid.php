@@ -1,405 +1,234 @@
 <?php
-/* Mobipaid controller in admin
- *
- * @version 1.0.0
- * @date 2020-05-27
- *
+
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
  */
 
-class ControllerExtensionPaymentMobipaid extends Controller {
+require_once DIR_CATALOG . 'controller/mobipaid/mobipaidapi.php';
 
-	/**
-	 * this variable is the error
-	 *
-	 * @var array $error
-	 */
-	private $error = array();
+/**
+ * Admin settings page of the Mobipaid payment extension.
+ *
+ * Saves only the known settings after a permission check and validation;
+ * the saved access key is never sent back to the browser.
+ *
+ * @since 1.0.0
+ */
+class ControllerExtensionPaymentMobipaid extends Controller
+{
+ /**
+  * Settings saved by the form, without the payment_mobipaid_ prefix.
+  */
+ private const FIELDS = [
+  'title',
+  'description',
+  'access_key',
+  'processing_status_id',
+  'failed_status_id',
+  'refund_status_id',
+  'debug',
+  'geo_zone_id',
+  'status',
+  'sort_order',
+ ];
 
-	/**
-	 * this variable is the keys
-	 *
-	 * @var array $keys
-	 */
-	private $keys = array(
-		'title',
-		'description',
-		'access_key',
-		'status',
-		'geo_zone_id',
-		'sort_order'
-	);
+ /**
+  * Validation errors of the submitted form, keyed by field.
+  *
+  * @var array
+  */
+ private $error = [];
 
-	/**
-	 * this variable is Code
-	 *
-	 * @var string $code
-	 */
-	private $code = 'mobipaid';
+ /**
+  * Show and save the settings form.
+  *
+  * A valid POST saves the settings and returns to the payment list;
+  * otherwise the form is shown with the submitted or saved values.
+  *
+  * @return void
+  */
+ public function index()
+ {
+  $this->load->language('extension/payment/mobipaid');
+  $this->document->setTitle($this->language->get('heading_title'));
+  $this->load->model('setting/setting');
+  $this->load->model('extension/payment/mobipaid');
+  $this->load->model('localisation/order_status');
+  $this->load->model('localisation/geo_zone');
 
+  $orderStatuses = $this->model_localisation_order_status->getOrderStatuses();
+  $geoZones = $this->model_localisation_geo_zone->getGeoZones();
+  $isPost = 'POST' === ($this->request->server['REQUEST_METHOD'] ?? '');
 
-	/**
-	 * this function is the constructor of ControllerExtensionPaymentMobipaid class
-	 *
-	 * @return  void
-	 */
-	public function index() {
-		$this->load->language('extension/payment/' . $this->code);
+  if ($isPost && $this->validate($orderStatuses, $geoZones)) {
+   $this->model_extension_payment_mobipaid->upgrade();
+   $this->model_setting_setting->editSetting('payment_mobipaid', $this->settingsFromPost());
+   $this->session->data['success'] = $this->language->get('BACKEND_CH_SUCCESS');
+   $this->response->redirect($this->link('marketplace/extension', '&type=payment'));
+   return;
+  }
 
-		$this->document->setTitle($this->language->get('heading_title'));
+  $paymentsUrl = $this->link('marketplace/extension', '&type=payment');
+  $data = [
+   'error_warning' => $this->error['warning'] ?? '',
+   'error_access_key' => $this->error['access_key'] ?? '',
+   'error_order_status' => $this->error['order_status'] ?? '',
+   'breadcrumbs' => [
+    ['text' => $this->language->get('text_home'), 'href' => $this->link('common/dashboard')],
+    ['text' => $this->language->get('BACKEND_CH_PAYMENT'), 'href' => $paymentsUrl],
+    ['text' => $this->language->get('heading_title'), 'href' => $this->link('extension/payment/mobipaid')],
+   ],
+   'action' => $this->link('extension/payment/mobipaid'),
+   'cancel' => $paymentsUrl,
+   'access_key_saved' => '' !== (string)$this->config->get('payment_mobipaid_access_key'),
+   'order_statuses' => $orderStatuses,
+   'geo_zones' => $geoZones,
+   'version' => MobipaidApi::VERSION,
+  ];
 
-		$this->load->model('setting/setting');
-		$this->load->model('extension/payment/mobipaid');
+  foreach ($this->formValues() as $key => $value) {
+   $data['payment_mobipaid_' . $key] = $value;
+  }
 
-		if (($this->request->server['REQUEST_METHOD'] == 'POST') && $this->validate()) {
+  $data['header'] = $this->load->controller('common/header');
+  $data['column_left'] = $this->load->controller('common/column_left');
+  $data['footer'] = $this->load->controller('common/footer');
 
-			$lang_id = $this->model_extension_payment_mobipaid->getLangId();
+  $this->response->setOutput($this->load->view('extension/payment/mobipaid', $data));
+ }
 
-			$this->load->model('localisation/order_status');
+ /**
+  * Create the Mobipaid tables when the extension is installed.
+  *
+  * Called by OpenCart from Extensions > Payments; the loaded language makes
+  * the install message explain the next setup step.
+  *
+  * @return void
+  */
+ public function install()
+ {
+  $this->load->language('extension/payment/mobipaid');
+  $this->load->model('extension/payment/mobipaid');
+  $this->model_extension_payment_mobipaid->install();
+ }
 
-			$data['order_statuses'] = $this->model_localisation_order_status->getOrderStatuses();
-			foreach ($data['order_statuses'] as $key => $value) {
-				if (isset($lang_id['en'])) {
-					if ($this->config->get('config_language_id') == $lang_id['en']) {
-						if ($value['name'] == "Processing") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Failed") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Refunded") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['ar'])) {
-					if ($this->config->get('config_language_id') == $lang_id['ar']) {
-						if ($value['name'] == "المعالجة") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "فشل") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "تم استردادها") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['de'])) {
-					if ($this->config->get('config_language_id') == $lang_id['da']) {
-						if ($value['name'] == "Behandling") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Mislykkedes") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Refuderet") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['de'])) {
-					if ($this->config->get('config_language_id') == $lang_id['de']) {
-						if ($value['name'] == "Verarbeitung") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Gescheitert") {
-							$order_statuses['payment_' . $this->code . '_failed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Gutschrift") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['es'])) {
-					if ($this->config->get('config_language_id') == $lang_id['es']) {
-						if ($value['name'] == "Procesamiento") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Falló") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Reembolsado") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['fi'])) {
-					if ($this->config->get('config_language_id') == $lang_id['fi']) {
-						if ($value['name'] == "Käsittely") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Epäonnistui") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Palautetaan") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['fr'])) {
-					if ($this->config->get('config_language_id') == $lang_id['fr']) {
-						if ($value['name'] == "Traitement") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Échec") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Remboursé") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['id'])) {
-					if ($this->config->get('config_language_id') == $lang_id['id']) {
-						if ($value['name'] == "Pengolahan") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Gagal") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Dikembalikan") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['it'])) {
-					if ($this->config->get('config_language_id') == $lang_id['it']) {
-						if ($value['name'] == "Elaborazione") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Fallito") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Rimborso") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['ja'])) {
-					if ($this->config->get('config_language_id') == $lang_id['ja']) {
-						if ($value['name'] == "処理中") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "失敗しました") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "返金済み") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['ko'])) {
-					if ($this->config->get('config_language_id') == $lang_id['ko']) {
-						if ($value['name'] == "처리 중") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "실패했습니다") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "환불됨") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['nl'])) {
-					if ($this->config->get('config_language_id') == $lang_id['nl']) {
-						if ($value['name'] == "Verwerking") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Mislukt") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Terugbetaald") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['pl'])) {
-					if ($this->config->get('config_language_id') == $lang_id['pl']) {
-						if ($value['name'] == "Przetwarzanie") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Nie powiodło się") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Zwrot") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['pt'])) {
-					if ($this->config->get('config_language_id') == $lang_id['pt']) {
-						if ($value['name'] == "Processando") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Falhou") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Reembolsado") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['ru'])) {
-					if ($this->config->get('config_language_id') == $lang_id['ru']) {
-						if ($value['name'] == "Обработка") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Не удалось") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Возвращено") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['sv'])) {
-					if ($this->config->get('config_language_id') == $lang_id['sv']) {
-						if ($value['name'] == "Bearbetning") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Misslyckades") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Återbetalas") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['tr'])) {
-					if ($this->config->get('config_language_id') == $lang_id['tr']) {
-						if ($value['name'] == "İşleme") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "Başarısız") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "İade edilir") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-				if (isset($lang_id['zh'])) {
-					if ($this->config->get('config_language_id') == $lang_id['zh']) {
-						if ($value['name'] == "正在处理") {
-							$order_statuses['payment_' . $this->code . '_processing_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "失败") {
-							$order_statuses['payment_' . $this->code . '_filed_status_id'] = $value['order_status_id'];
-						}
-						if ($value['name'] == "已退款") {
-							$order_statuses['payment_' . $this->code . '_refund_status_id'] = $value['order_status_id'];
-						}
-					}
-				}
-			}
+ /**
+  * Validate the submitted settings.
+  *
+  * Checks the modify permission, the access key format, the order
+  * statuses, the geo zone and the sort order.
+  *
+  * @param array $orderStatuses Order statuses of the store.
+  * @param array $geoZones Geo zones of the store.
+  * @return bool True when the settings may be saved.
+  */
+ private function validate(array $orderStatuses, array $geoZones): bool
+ {
+  if (!$this->user->hasPermission('modify', 'extension/payment/mobipaid')) {
+   $this->error['warning'] = $this->language->get('ERROR_PERMISSION');
+   return false;
+  }
 
-			$config_post = array_merge($this->request->post, $order_statuses);
-			$this->model_setting_setting->editSetting('payment_' . $this->code, $config_post);
+  $post = $this->request->post;
+  $accessKey = trim((string)($post['payment_mobipaid_access_key'] ?? ''));
+  $hasSavedKey = '' !== (string)$this->config->get('payment_mobipaid_access_key');
 
-			$this->session->data['success'] = $this->language->get('BACKEND_CH_SUCCESS');
+  if ('' === $accessKey && !$hasSavedKey) {
+   $this->error['access_key'] = $this->language->get('BACKEND_CH_ACCESS_KEY') . ' '
+    . $this->language->get('ERROR_MANDATORY');
+  } elseif ('' !== $accessKey && !MobipaidSecurity::isValidAccessKey($accessKey)) {
+   $this->error['access_key'] = $this->language->get('ERROR_ACCESS_KEY');
+  }
 
-			$this->response->redirect($this->url->link('marketplace/extension', 'user_token=' . $this->session->data['user_token'] . '&type=payment', true));
-		}
+  $statusIds = array_map('intval', array_column($orderStatuses, 'order_status_id'));
+  foreach (['processing', 'failed', 'refund'] as $type) {
+   if (!in_array((int)($post['payment_mobipaid_' . $type . '_status_id'] ?? 0), $statusIds, true)) {
+    $this->error['order_status'] = $this->language->get('ERROR_ORDER_STATUS');
+   }
+  }
 
-		$data['heading_title'] = $this->language->get('heading_title');
-		$data['text_enabled'] = $this->language->get('text_enabled');
-		$data['text_disabled'] = $this->language->get('text_disabled');
-		$data['BACKEND_CH_EDIT'] = $this->language->get('BACKEND_CH_EDIT');
+  $geoZoneIds = array_map('intval', array_column($geoZones, 'geo_zone_id'));
+  $geoZoneId = (int)($post['payment_mobipaid_geo_zone_id'] ?? 0);
+  $sortOrder = trim((string)($post['payment_mobipaid_sort_order'] ?? ''));
+  if ((0 !== $geoZoneId && !in_array($geoZoneId, $geoZoneIds, true)) || !preg_match('/^\d{0,5}$/D', $sortOrder)) {
+   $this->error['warning'] = $this->language->get('ERROR_FORM');
+  }
 
-		$data['BACKEND_CH_TITLE'] = $this->language->get('BACKEND_CH_TITLE');
-		$data['BACKEND_CH_DESCRIPTION'] = $this->language->get('BACKEND_CH_DESCRIPTION');
-		$data['BACKEND_CH_ACCESS_KEY'] = $this->language->get('BACKEND_CH_ACCESS_KEY');
-		$data['BACKEND_CH_STATUS'] = $this->language->get('BACKEND_CH_STATUS');
+  if ($this->error && !isset($this->error['warning'])) {
+   $this->error['warning'] = $this->language->get('ERROR_FORM');
+  }
 
-		$data['custom_fields'] = $this->model_extension_payment_mobipaid->getCustomFields();
-		$data['custom_field_values'] = $this->model_extension_payment_mobipaid->getCustomFieldValues();
+  return !$this->error;
+ }
 
-		$data['button_save'] = $this->language->get('button_save');
-		$data['button_cancel'] = $this->language->get('button_cancel');
+ /**
+  * Build the settings to save from the submitted form.
+  *
+  * Only known fields are taken, numbers are cast, and an empty
+  * access key keeps the key that is already saved.
+  *
+  * @return array Settings keyed by their full name.
+  */
+ private function settingsFromPost(): array
+ {
+  $settings = [];
+  foreach (self::FIELDS as $field) {
+   $settings['payment_mobipaid_' . $field] = trim((string)($this->request->post['payment_mobipaid_' . $field] ?? ''));
+  }
 
-		if (isset($this->error['warning'])) {
-			$data['error_warning'] = $this->error['warning'];
-		} else {
-			$data['error_warning'] = '';
-		}
+  if ('' === $settings['payment_mobipaid_access_key']) {
+   $settings['payment_mobipaid_access_key'] = (string)$this->config->get('payment_mobipaid_access_key');
+  }
 
-		$data['breadcrumbs'] = array();
+  foreach (['processing_status_id', 'failed_status_id', 'refund_status_id', 'geo_zone_id'] as $field) {
+   $settings['payment_mobipaid_' . $field] = (int)$settings['payment_mobipaid_' . $field];
+  }
+  $settings['payment_mobipaid_debug'] = $settings['payment_mobipaid_debug'] ? 1 : 0;
+  $settings['payment_mobipaid_status'] = $settings['payment_mobipaid_status'] ? 1 : 0;
 
-		$data['breadcrumbs'][] = array(
-			'text'      => $this->language->get('text_home'),
-			'href'      => $this->url->link('common/home', 'user_token=' . $this->session->data['user_token'], true),
-			'separator' => false
-		);
+  return $settings;
+ }
 
-		$data['breadcrumbs'][] = array(
-			'text'      => $this->language->get('BACKEND_CH_PAYMENT'),
-			'href'      => $this->url->link('marketplace/extension', 'user_token=' . $this->session->data['user_token'] . '&type=payment', true),
-			'separator' => ' :: '
-		);
+ /**
+  * Get the values shown in the form.
+  *
+  * Submitted values win over saved ones, and the OpenCart default
+  * statuses are preselected; the access key is never included.
+  *
+  * @return array Form values keyed by field.
+  */
+ private function formValues(): array
+ {
+  $defaults = [
+   'processing_status_id' => ModelExtensionPaymentMobipaid::DEFAULT_PROCESSING_STATUS_ID,
+   'failed_status_id' => ModelExtensionPaymentMobipaid::DEFAULT_FAILED_STATUS_ID,
+   'refund_status_id' => ModelExtensionPaymentMobipaid::DEFAULT_REFUND_STATUS_ID,
+  ];
+  $values = [];
 
-		$data['breadcrumbs'][] = array(
-			'text'      => $this->language->get('heading_title'),
-			'href'      => $this->url->link('extension/payment/' . $this->code, 'user_token=' . $this->session->data['user_token'], true),
-			'separator' => ' :: '
-		);
+  foreach (array_diff(self::FIELDS, ['access_key']) as $field) {
+   $key = 'payment_mobipaid_' . $field;
+   $saved = $this->config->get($key);
+   $fallback = (null === $saved || '' === $saved) ? ($defaults[$field] ?? '') : $saved;
+   $values[$field] = $this->request->post[$key] ?? $fallback;
+  }
 
-		$data['action'] = $this->url->link('extension/payment/' . $this->code, 'user_token=' . $this->session->data['user_token'], true);
+  return $values;
+ }
 
-		$data['cancel'] = $this->url->link('marketplace/extension', 'user_token=' . $this->session->data['user_token'] . '&type=payment', true);
-
-		foreach ($this->keys as $value) {
-			$key = 'payment_' . $this->code . '_' . $value;
-			if (isset($this->request->post[$key])) {
-				$data[$key] = $this->request->post[$key];
-			} else {
-				$data[$key] = $this->config->get($key);
-			}
-		}
-
-		$this->load->model('localisation/geo_zone');
-
-		$data['geo_zones'] = $this->model_localisation_geo_zone->getGeoZones();
-
-		$data['header'] = $this->load->controller('common/header');
-		$data['column_left'] = $this->load->controller('common/column_left');
-		$data['footer'] = $this->load->controller('common/footer');
-
-		$this->response->setOutput($this->load->view('extension/payment/' . $this->code, $data));
-	}
-
-	/**
-	 * to install the payment method
-	 *
-	 * @return  void
-	 */
-	public function install() {
-		$this->load->language('extension/payment/' . $this->code);
-
-		$this->load->model('setting/setting');
-		$this->load->model('extension/payment/mobipaid');
-		$this->model_extension_payment_mobipaid->addCustomOrderStatuses();
-		$this->model_extension_payment_mobipaid->install();
-	}
-
-	/**
-	 * to validate another field in the payment method configuration
-	 *
-	 * @return  boolean
-	 */
-	public function validate() {
-		if (!$this->user->hasPermission('modify', 'extension/payment/mobipaid')) {
-			$this->error['warning'] = $this->language->get('ERROR_PERMISSION');
-			return false;
-		}
-		if (empty($this->request->post['payment_mobipaid_access_key'])) {
-			$this->error['warning'] = $this->language->get('BACKEND_CH_ACCESS_KEY') . ' ' . $this->language->get('ERROR_MANDATORY');
-			return false;
-		}
-		if (!$this->error) {
-			return true;
-		} else {
-			return false;
-		}
-	}
+ /**
+  * Build an admin link that carries the user token.
+  *
+  * Every admin route needs the token of the session;
+  * extra query arguments are appended after it.
+  *
+  * @param string $route Route.
+  * @param string $args Extra query string, starting with &.
+  * @return string Admin URL.
+  */
+ private function link(string $route, string $args = ''): string
+ {
+  return $this->url->link($route, 'user_token=' . ($this->session->data['user_token'] ?? '') . $args, true);
+ }
 }
