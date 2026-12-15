@@ -1,342 +1,538 @@
 <?php
 
-/* Mobipaid controller
- *
- * @version 1.0.0
- * @date 2020-05-27
- *
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
  */
 
-include_once(dirname(__FILE__) . '/mobipaidapi.php');
+require_once __DIR__ . '/mobipaidapi.php';
 
+/**
+ * Shared catalog controller of the Mobipaid payment method.
+ *
+ * Creates the hosted payment link for the order in the session and applies
+ * the signed payment webhook; only index() and callback() are routable.
+ *
+ * @since 1.0.0
+ */
 class ControllerMobipaid extends Controller
 {
-	/**
-	 * this variable is Version
-	 *
-	 * @var string $version
-	 */
-	protected $version = '1.0.0';
+ /**
+  * Largest webhook body accepted, in bytes.
+  */
+ public const MAX_BODY_BYTES = 65536;
 
-	/**
-	 * this variable is Code
-	 *
-	 * @var string $code
-	 */
-	protected $code='';
+ /**
+  * Failed webhook attempts allowed per IP within the window.
+  */
+ public const MAX_FAILURES = 20;
 
-	/**
-	 * this variable is payment type
-	 *
-	 * @var string $payment_type
-	 */
-	protected $payment_type = 'DB';
+ /**
+  * Length of the failure window in seconds.
+  */
+ public const FAILURE_WINDOW = 900;
 
-	/**
-	 * this variable is logo
-	 *
-	 * @var string $logo
-	 */
-	protected $logo = '';
+ /**
+  * Reason phrases of the HTTP statuses the webhook answers with.
+  */
+ private const STATUS_TEXT = [
+  200 => 'OK',
+  400 => 'Bad Request',
+  403 => 'Forbidden',
+  413 => 'Payload Too Large',
+  422 => 'Unprocessable Entity',
+  429 => 'Too Many Requests',
+  500 => 'Internal Server Error',
+ ];
 
-	/**
-	 * this function is the constructor of ControllerMobipaid class
-	 *
-	 * @return  void
-	 */
-	public function index()
-	{
-		// Validate cart has products and has stock.
-		if ((!$this->cart->hasProducts() && empty($this->session->data['vouchers'])) || (!$this->cart->hasStock() && !$this->config->get('config_stock_checkout'))) {
-			$this->response->redirect($this->url->link('checkout/cart'));
-		}
+ /**
+  * Payment method code, set by the routed controllers.
+  *
+  * @var string
+  */
+ protected $code = '';
 
-		// Validate minimum quantity requirments.
-		$products = $this->cart->getProducts();
+ /**
+  * Stream the webhook body is read from.
+  * Tests point it at a file.
+  *
+  * @var string
+  */
+ protected $input_stream = 'php://input';
 
-		foreach ($products as $product) {
-			$product_total = 0;
+ /**
+  * Send the customer to the Mobipaid payment page.
+  *
+  * The cart and the payment method of the session order are checked first;
+  * on any error the customer goes back to the checkout with a message.
+  *
+  * @return void
+  */
+ public function index()
+ {
+  $hasItems = $this->cart->hasProducts() || !empty($this->session->data['vouchers']);
+  $hasStock = $this->cart->hasStock() || $this->config->get('config_stock_checkout');
 
-			foreach ($products as $product_2) {
-				if ($product_2['product_id'] == $product['product_id']) {
-					$product_total += $product_2['quantity'];
-				}
-			}
-			if ($product['minimum'] > $product_total) {
-				$this->response->redirect($this->url->link('checkout/cart'));
-			}
-		}
+  if (!$hasItems || !$hasStock || !$this->hasMinimumQuantities()) {
+   $this->response->redirect($this->url->link('checkout/cart'));
+   return;
+  }
 
-		$this->language->load('extension/payment/mobipaid');
+  $this->load->language('extension/payment/mobipaid');
+  $orderId = (int)($this->session->data['order_id'] ?? 0);
+  $method = (string)($this->session->data['payment_method']['code'] ?? '');
+  $url = ($orderId > 0 && $method === $this->code) ? $this->createPaymentUrl($orderId) : null;
 
-		$this->initApi();
+  if (null === $url) {
+   $this->redirectError();
+   return;
+  }
 
-		$payment_widget_url = $this->getPaymentUrl();
-		$this->response->redirect($payment_widget_url);
-	}
+  $this->response->redirect($url);
+ }
 
-	/**
-	 * To load the confirm view
-	 *
-	 * @return  void
-	 */
-	public function confirmHtml()
-	{
-		$this->language->load('extension/payment/mobipaid');
-		$data['button_confirm'] = $this->language->get('button_confirm');
-		$data['action'] = $this->url->link('checkout/' . $this->code, '', true);
+ /**
+  * Authenticate the payment webhook and apply the result.
+  *
+  * Rate limited per IP and size limited; the order is trusted only after the
+  * HMAC token in the URL matches. Mobipaid retries on 500 only.
+  *
+  * @return void
+  */
+ public function callback()
+ {
+  $this->load->language('extension/payment/mobipaid');
+  $this->load->model('mobipaid/mobipaid');
+  $this->load->model('checkout/order');
+  $log = $this->model_mobipaid_mobipaid;
+  $clientIp = (string)($this->request->server['REMOTE_ADDR'] ?? 'unknown');
 
-		return $this->load->view('extension/payment/mobipaid/confirm', $data);
-	}
+  if ($this->isRateLimited($clientIp)) {
+   $log->warning('Mobipaid webhook rejected: too many failed attempts from ' . $clientIp);
+   $this->respond(429);
+   return;
+  }
 
-	/**
-	 * Get a payment response then redirect to the payment success page or the payment error page.
-	 *
-	 * @return  void
-	 */
-	public function callback()
-	{
-		$this->load->model('mobipaid/mobipaid');
-		$this->load->model('checkout/order');
+  $body = (string)file_get_contents($this->input_stream, false, null, 0, self::MAX_BODY_BYTES + 1);
+  if (strlen($body) > self::MAX_BODY_BYTES) {
+   $log->warning('Mobipaid webhook rejected: body larger than ' . self::MAX_BODY_BYTES . ' bytes');
+   $this->respond(413);
+   return;
+  }
 
-		if (isset($_POST) && count($_POST > 0)) {
-			$response_body = $_POST;
-		} else {
-			$response_body = file_get_contents('php://input');
-			$response_body = json_decode($response_body, true);
-		}
+  $order = $this->authenticate();
+  if (null === $order) {
+   $this->recordFailure($clientIp);
+   $log->warning('Mobipaid webhook rejected from ' . $clientIp . ': unknown order or invalid token');
+   $this->respond(403);
+   return;
+  }
 
-		$response = json_decode($response_body['response'], true);
-		$this->model_mobipaid_mobipaid->log('callback - response body : ' . print_r($response_body, true));
-		$token = $this->request->get['mp_token'];
-		$order_id = $this->request->get['order_id'];
+  $payload = $this->parsePayload($body);
+  if (null === $payload) {
+   $log->warning('Mobipaid webhook rejected for order #' . $order['order_id'] . ': payload is not valid JSON');
+   $this->respond(400);
+   return;
+  }
 
-		$transaction_id  = isset($response['transaction_id']) ? $response['transaction_id'] : '';
-		$result         = isset($response['result']) ? $response['result'] : '';
-		$payment_id      = isset($response['payment_id']) ? $response['payment_id'] : '';
-		$amount      	= isset($response['amount']) ? $response['amount'] : '';
-		$currency       = isset($response['currency']) ? $response['currency'] : '';
-		$generated_token	= $this->generateToken($order_id, $currency);
+  $log->log('Mobipaid webhook received for order #' . $order['order_id'], $payload);
+  $this->respond($this->applyResult($order, $this->normalisePayload($payload)));
+ }
 
-		$order = $this->model_checkout_order->getOrder($order_id);
+ /**
+  * Render the confirm button of the checkout page.
+  *
+  * Shows the configured description above a button that posts
+  * to the checkout route of this payment method.
+  *
+  * @return string Confirm button HTML.
+  */
+ protected function confirmHtml()
+ {
+  $this->load->language('extension/payment/mobipaid');
 
-		if ($order && 'mobipaid' === $order['payment_code']) {
-			$this->model_mobipaid_mobipaid->log('Token : ' . $token);
-			$this->model_mobipaid_mobipaid->log('OrderId : ' . $order_id);
-			$this->model_mobipaid_mobipaid->log('Currency : ' . $currency);
-			$this->model_mobipaid_mobipaid->log('Genereated Token : ' . $generated_token);
-			if ($token === $generated_token) {
-				$mobipaid_order_data = [
-					'order_id'		=> $order_id,
-					'payment_id'	=> $payment_id,
-					'amount'		=> $amount,
-					'currency'		=> $currency
-				];
+  $data['button_confirm'] = $this->language->get('button_confirm');
+  $data['description'] = (string)$this->config->get('payment_' . $this->code . '_description');
+  $data['action'] = $this->url->link('checkout/' . $this->code, '', true);
 
-				if ($result === 'ACK') {
-					$this->model_mobipaid_mobipaid->log('callback: update order status to processing');
-					$order_status_id = $this->config->get('payment_mobipaid_processing_status_id');
-					$mobipaid_order_data['result'] = 'success';
-				} else {
-					$this->model_mobipaid_mobipaid->log('callback: update order status to failed');
-					$order_status_id = $this->config->get('payment_mobipaid_failed_status_id');
-					$mobipaid_order_data['result'] = 'failed';
-				}
+  return $this->load->view('extension/payment/mobipaid/confirm', $data);
+ }
 
-				$comment = 'Payment ID: ' . $payment_id . '<br \>';
-				$this->model_mobipaid_mobipaid->saveOrder($mobipaid_order_data);
-				$this->model_checkout_order->addOrderHistory($order_id, $order_status_id, $comment, '', true);
-				die('OK');
-			} else {
-				$this->model_mobipaid_mobipaid->log('callback: FRAUD detected, token is not same with the generated token');
-			}
-		}
-	}
+ /**
+  * Create the Mobipaid payment link of an order.
+  *
+  * A new reference secret is stored for every attempt, so only the latest
+  * link can update the order; the link must be an https URL.
+  *
+  * @param int $orderId Order ID from the session.
+  * @return string|null Payment page URL, or null on any error.
+  */
+ private function createPaymentUrl(int $orderId): ?string
+ {
+  $this->load->model('mobipaid/mobipaid');
+  $this->load->model('checkout/order');
+  $order = $this->model_checkout_order->getOrder($orderId);
 
-	/**
-	 * Get languages code
-	 *
-	 * @return string
-	 */
-	function getLangCode()
-	{
-		switch (substr($this->session->data['language'], 0, 2)) {
-			case 'de':
-				$lang_code = "de";
-				break;
-			default:
-				$lang_code = "en";
-				break;
-		}
-		return $lang_code;
-	}
+  if (!$order) {
+   return null;
+  }
 
-	/**
-	 * Get a payment type
-	 *
-	 * @return  string
-	 */
-	function getPaymentType()
-	{
-		return $this->payment_type;
-	}
+  $currency = (string)$order['currency_code'];
+  $reference = 'oc-' . $orderId;
+  $secret = MobipaidSecurity::generateSecret();
+  $this->model_mobipaid_mobipaid->saveTransaction($orderId, $reference, $secret);
+  $token = MobipaidSecurity::webhookToken((string)$orderId, $currency, $reference, $secret);
 
-	/**
-	 * Get a customer ip
-	 *
-	 * @return  string
-	 */
-	function getCustomerIp()
-	{
-		if ($_SERVER['REMOTE_ADDR'] == '::1') {
-			return "127.0.0.1";
-		}
-		return $_SERVER['REMOTE_ADDR'];
-	}
+  $body = [
+   'reference' => $reference,
+   'payment_type' => 'DB',
+   'currency' => $currency,
+   'amount' => $this->orderAmount($order, $order['total']),
+   'cart_items' => $this->getCartItems($order),
+   'cancel_url' => $this->link('checkout/checkout', ''),
+   'return_url' => $this->link('checkout/success', ''),
+   'response_url' => $this->link(
+    'extension/payment/' . $this->code . '/callback',
+    'mp_token=' . $token . '&order_id=' . $orderId
+   ),
+  ];
 
-	/**
-	 * Get a template
-	 *
-	 * @return  string
-	 */
-	function getTemplate()
-	{
-		return $this->template;
-	}
+  MobipaidApi::configure($this->config->get('payment_mobipaid_access_key'));
+  $response = MobipaidApi::generatePosLink($body);
+  $this->model_mobipaid_mobipaid->log('Mobipaid payment link response for order #' . $orderId, $response);
+  $url = $response['body']['long_url'] ?? '';
 
-	/**
-	 * Get payment widget at checkout payment page
-	 *
-	 * @return  string
-	 */
-	public function getPaymentUrl()
-	{
-		$this->load->model('mobipaid/mobipaid');
-		$this->load->model('checkout/order');
-		$order_id = $this->session->data['order_id'];
-		$order_info = $this->model_checkout_order->getOrder($order_id);
-		$this->model_mobipaid_mobipaid->log('Mobipaid Order Info : ' . print_r($order_info, true));
-		$currency   = $order_info['currency_code'];
-		$amount     = $this->currency->format($order_info['total'], $order_info['currency_code'], $order_info['currency_value'], false);
-		$transaction_id = 'oc-' . $order_id;
-		$secret_key =  $this->generateSecretKey();
-		$this->model_mobipaid_mobipaid->updateMobipaidData($order_id, 'transaction_id', $transaction_id);
-		$this->model_mobipaid_mobipaid->updateMobipaidData($order_id, 'secret_key', $secret_key);
-		$token      = $this->generateToken($order_id, $currency );
+  if ('success' === ($response['body']['result'] ?? '') && MobipaidSecurity::isHttpsUrl($url)) {
+   return $url;
+  }
 
-		$body = array(
-			'reference'    => $transaction_id,
-			'payment_type' => $this->payment_type,
-			'currency'     => $currency,
-			'amount'       => $amount,
-			'cart_items'   => $this->getCartItems(),
-			'cancel_url'   => $this->url->link('checkout/checkout', '', true),
-			'return_url'   => $this->url->link('checkout/success', '', true),
-			'response_url' => $this->url->link('extension/payment/' . $this->code . '/callback&mp_token=' . $token . '&order_id=' . $order_id, '', false),
-		);
+  $this->model_mobipaid_mobipaid->warning('Mobipaid payment link failed for order #' . $orderId, [
+   'code' => $response['response']['code'],
+   'message' => MobipaidSecurity::plainText($response['body']['message'] ?? ''),
+  ]);
 
-		$post_link = json_decode(MobipaidApi::generatePosLink($body), 1);
-		$this->model_mobipaid_mobipaid->log('Post Link : ' . print_r($post_link, true));
+  return null;
+ }
 
-		if (isset($post_link['result']) && $post_link['result'] == 'success') {
-			return $post_link['long_url'];
-		}
+ /**
+  * Send the customer back to the checkout with an error.
+  *
+  * A fixed translated message is shown, so nothing
+  * from the gateway is ever rendered as HTML.
+  *
+  * @return void
+  */
+ private function redirectError()
+ {
+  $this->session->data['error'] = $this->language->get('ERROR_PAYMENT_LINK');
+  $this->response->redirect($this->url->link('checkout/checkout', '', true));
+ }
 
-		$this->redirectError($post_link['message']);
-	}
+ /**
+  * Tell whether every product meets its minimum quantity.
+  *
+  * Quantities of the same product in different options
+  * are added up, as OpenCart's own checkout does.
+  *
+  * @return bool True when the cart can be paid.
+  */
+ private function hasMinimumQuantities(): bool
+ {
+  $totals = [];
+  $products = $this->cart->getProducts();
 
-	/**
-     * redirect to the error message page or the failed message page
-     *
-     * @param string $error_identifier
-     * @return  void
-     */
-    public function redirectError($error_identifer)
-    {
-        $this->language->load('extension/payment/mobipaid');
-        $this->session->data['error'] = $error_identifer;
-        $this->response->redirect($this->url->link('checkout/checkout', '', true));
-    }
+  foreach ($products as $product) {
+   $totals[$product['product_id']] = ($totals[$product['product_id']] ?? 0) + $product['quantity'];
+  }
 
-	/**
-	 * this function is generate Secret Key
-	 *
-	 * @var string $md5
-	 */
-	protected function generateSecretKey()
-	{
-		$str = rand();
-		return md5($str);
-	}
+  foreach ($products as $product) {
+   if ($product['minimum'] > $totals[$product['product_id']]) {
+    return false;
+   }
+  }
 
-	/**
-	 * Init the API class and set the access key.
-	 */
-	protected function initApi() {
-		MobipaidApi::$access_key = $this->config->get('payment_mobipaid_access_key');
-	}
+  return true;
+ }
 
-	/**
-	 * Get cart items
-	 *
-	 * @return  array
-	 */
-	function getCartItems()
-	{
-		$this->load->model('account/order');
-		$this->load->model('catalog/product');
-		$this->load->model('mobipaid/mobipaid');
+ /**
+  * Build the cart items sent with the payment link.
+  *
+  * Unit prices include tax and are converted to the order currency;
+  * names are decoded from the HTML entities OpenCart stores.
+  *
+  * @param array $order Order from checkout/order getOrder().
+  * @return array Cart items with name, sku, qty and unit_price.
+  */
+ private function getCartItems(array $order): array
+ {
+  $this->load->model('account/order');
+  $this->load->model('catalog/product');
 
-		$cart = $this->model_account_order->getOrderProducts($this->session->data['order_id']);
-		$cart_items = array();
-		$i = 0;
-		foreach ($cart as $item) {
-			$product = $this->model_catalog_product->getProduct($item['product_id']);
-			$cart_items[$i]['qty'] = (int)$item['quantity'];
-			$cart_items[$i]['name'] = $item['name'];
+  $items = [];
+  foreach ($this->model_account_order->getOrderProducts($order['order_id']) as $item) {
+   $product = $this->model_catalog_product->getProduct($item['product_id']);
+   $sku = trim((string)($product['sku'] ?? ''));
 
-			$item_tax = (float)$item['tax'];
-			$item_price = (float)$item['price'];
+   $items[] = [
+    'name' => html_entity_decode((string)$item['name'], ENT_QUOTES, 'UTF-8'),
+    'sku' => '' !== $sku ? html_entity_decode($sku, ENT_QUOTES, 'UTF-8') : '-',
+    'qty' => (int)$item['quantity'],
+    'unit_price' => $this->orderAmount($order, (float)$item['price'] + (float)$item['tax']),
+   ];
+  }
 
-			if ($product['sku'] == '') {
-				$sku = '-';
-			} else {
-				$sku = $product['sku'];
-			}
+  return $items;
+ }
 
-			if (!isset($item_price)) {
-				$unit_price = 0;
-			} else {
-				$unit_price = $item_price + $item_tax;
-			}
-			
-			$cart_items[$i]['sku'] = $sku;
-			$cart_items[$i]['unit_price'] = $unit_price;
+ /**
+  * Convert an amount to the order currency.
+  *
+  * Uses the currency value saved on the order, so the amount
+  * matches what the customer saw at checkout.
+  *
+  * @param array $order Order from checkout/order getOrder().
+  * @param mixed $amount Amount in the store's default currency.
+  * @return float Amount in the order currency.
+  */
+ private function orderAmount(array $order, $amount): float
+ {
+  return (float)$this->currency->format($amount, $order['currency_code'], $order['currency_value'], false);
+ }
 
-			$discount_price = (float)$product['price'];
-			$special_price = (float)$product['special'];
-			$product_price = (float)$this->model_mobipaid_mobipaid->getProductPrice($item['product_id']);
-			$i = $i+1;
-		}
-		return $cart_items;
-	}
+ /**
+  * Build an absolute https store URL with plain ampersands.
+  *
+  * OpenCart encodes & as &amp; for HTML; URLs sent to
+  * the API must use the plain character.
+  *
+  * @param string $route Route.
+  * @param string $args Query string.
+  * @return string Absolute URL.
+  */
+ private function link(string $route, string $args): string
+ {
+  return html_entity_decode($this->url->link($route, $args, true), ENT_QUOTES, 'UTF-8');
+ }
 
-	/**
-	 * Use this generated token to secure get payment status.
-	 * Before call this function make sure mobipaid_transaction_id and mobipaid_secret_key already saved.
-	 *
-	 * @param int    $order_id - Order Id.
-	 * @param string $currency - Currency.
-	 *
-	 * @return string
-	 */
-	protected function generateToken($order_id, $currency) {
-		$this->load->model('mobipaid/mobipaid');
-		$payment_mobipaid_data = $this->model_mobipaid_mobipaid->getPaymentMobipaidData($order_id);
+ /**
+  * Load the order a webhook is for and check its token.
+  *
+  * The order must use this payment method and have a stored attempt;
+  * the token is compared in constant time.
+  *
+  * @return array|null Order, or null when it is unknown or the token is wrong.
+  */
+ private function authenticate(): ?array
+ {
+  $orderId = $this->request->get['order_id'] ?? '';
+  $order = MobipaidSecurity::isValidOrderId($orderId)
+   ? $this->model_checkout_order->getOrder((int)$orderId)
+   : false;
 
-		$transaction_id = $payment_mobipaid_data['transaction_id'];
-		$secret_key     = $payment_mobipaid_data['secret_key'];
+  if (!$order || $this->code !== ($order['payment_code'] ?? '')) {
+   return null;
+  }
 
-		return md5((string)$order_id . $currency . $transaction_id . $secret_key );
-	}
+  $attempt = $this->model_mobipaid_mobipaid->getPaymentMobipaidData($order['order_id']);
+  if (!$attempt || '' === (string)$attempt['secret_key']) {
+   return null;
+  }
+
+  $expected = MobipaidSecurity::webhookToken(
+   (string)$order['order_id'],
+   (string)$order['currency_code'],
+   (string)$attempt['transaction_id'],
+   (string)$attempt['secret_key']
+  );
+
+  return MobipaidSecurity::verifyWebhookToken($this->request->get['mp_token'] ?? null, $expected) ? $order : null;
+ }
+
+ /**
+  * Apply an authenticated payment result to its order.
+  *
+  * Amount and currency must match the order, and a paid order is never
+  * changed again, so repeated or replayed webhooks are safe.
+  *
+  * @param array $order Order from checkout/order getOrder().
+  * @param array $result Normalised payment result.
+  * @return int HTTP status: 200, 422 or 500.
+  */
+ private function applyResult(array $order, array $result): int
+ {
+  $log = $this->model_mobipaid_mobipaid;
+  $orderId = (int)$order['order_id'];
+  $isMatch = strtoupper((string)$order['currency_code']) === $result['currency']
+   && MobipaidSecurity::amountsMatch($result['amount'], $this->orderAmount($order, $order['total']));
+
+  if (!$isMatch) {
+   $log->warning('Mobipaid webhook rejected for order #' . $orderId . ': amount or currency does not match');
+   return 422;
+  }
+
+  $previous = $log->getMobipaidOrder($orderId);
+  if ($previous && in_array($previous['result'], ['success', 'refunded'], true)) {
+   $log->log('Mobipaid webhook ignored for order #' . $orderId . ': order is already paid');
+   return 200;
+  }
+
+  $isPaid = 'ACK' === $result['status'];
+  if ($isPaid && !MobipaidSecurity::isValidPaymentId($result['payment_id'])) {
+   $log->warning('Mobipaid webhook rejected for order #' . $orderId . ': missing or malformed payment ID');
+   return 422;
+  }
+
+  $paymentId = MobipaidSecurity::isValidPaymentId($result['payment_id']) ? $result['payment_id'] : '';
+  $comment = $isPaid
+   ? sprintf($this->language->get('TEXT_PAYMENT_SUCCESS'), $paymentId)
+   : trim($this->language->get('TEXT_PAYMENT_FAILED') . ' ' . $result['message']);
+
+  try {
+   $log->saveOrder([
+    'order_id' => $orderId,
+    'payment_id' => $paymentId,
+    'amount' => $result['amount'],
+    'currency' => $result['currency'],
+    'result' => $isPaid ? 'success' : 'failed',
+   ]);
+
+   $statusId = $log->getOrderStatusId($isPaid ? 'processing' : 'failed');
+   $this->model_checkout_order->addOrderHistory($orderId, $statusId, $comment, false);
+  } catch (\Exception $e) {
+   $log->warning('Mobipaid could not update order #' . $orderId . ': ' . $e->getMessage());
+   return 500;
+  }
+
+  $log->log('Mobipaid webhook processed for order #' . $orderId . ': payment ' . ($isPaid ? 'successful' : 'failed'));
+
+  return 200;
+ }
+
+ /**
+  * Read the payment result from the request.
+  *
+  * Mobipaid posts {"response": "<JSON string>"} as form data or JSON;
+  * a body that is the result object itself is accepted too.
+  *
+  * @param string $body Raw request body.
+  * @return array|null Decoded payload, or null when it is not a JSON object.
+  */
+ private function parsePayload(string $body): ?array
+ {
+  $response = $this->request->post['response'] ?? null;
+
+  if (is_string($response)) {
+   // OpenCart HTML-encodes every POST value; the webhook JSON needs the raw text.
+   $response = html_entity_decode($response, ENT_QUOTES, 'UTF-8');
+  } elseif ('' !== $body) {
+   $decoded = json_decode($body, true, 32);
+   $response = is_array($decoded) && array_key_exists('response', $decoded) ? $decoded['response'] : $decoded;
+  }
+
+  if (is_string($response)) {
+   $response = json_decode($response, true, 32);
+  }
+
+  return is_array($response) ? $response : null;
+ }
+
+ /**
+  * Pick the payment fields out of the webhook payload.
+  *
+  * Non-scalar values are dropped, status and currency are upper-cased
+  * and the message is reduced to plain text.
+  *
+  * @param array $payload Decoded payload.
+  * @return array Normalised result with status, payment_id, currency, amount and message.
+  */
+ private function normalisePayload(array $payload): array
+ {
+  return [
+   'status' => strtoupper($this->scalar($payload['result'] ?? $payload['status'] ?? '')),
+   'payment_id' => $this->scalar($payload['payment_id'] ?? ''),
+   'currency' => strtoupper($this->scalar($payload['currency'] ?? '')),
+   'amount' => $this->scalar($payload['amount'] ?? ''),
+   'message' => MobipaidSecurity::plainText($payload['message'] ?? $payload['result_description'] ?? ''),
+  ];
+ }
+
+ /**
+  * Turn a payload value into a trimmed string.
+  *
+  * Arrays and objects become an empty string, so they
+  * can never reach the order as data.
+  *
+  * @param mixed $value Payload value.
+  * @return string Trimmed string.
+  */
+ private function scalar($value): string
+ {
+  return is_scalar($value) ? trim((string)$value) : '';
+ }
+
+ /**
+  * Tell whether an IP has reached its webhook failure limit.
+  *
+  * Failures are counted in the OpenCart cache, so they
+  * are shared by every PHP worker of the store.
+  *
+  * @param string $clientIp Client IP address.
+  * @return bool True when the request must be refused.
+  */
+ private function isRateLimited(string $clientIp): bool
+ {
+  $entry = $this->cache->get($this->rateLimitKey($clientIp));
+
+  return is_array($entry) && $entry['until'] > time() && $entry['count'] >= self::MAX_FAILURES;
+ }
+
+ /**
+  * Record one failed webhook attempt for an IP.
+  *
+  * The window restarts with each failure, so a client that
+  * keeps failing stays blocked.
+  *
+  * @param string $clientIp Client IP address.
+  * @return void
+  */
+ private function recordFailure(string $clientIp)
+ {
+  $key = $this->rateLimitKey($clientIp);
+  $entry = $this->cache->get($key);
+  $count = (is_array($entry) && $entry['until'] > time()) ? $entry['count'] : 0;
+
+  $this->cache->set($key, ['count' => $count + 1, 'until' => time() + self::FAILURE_WINDOW]);
+ }
+
+ /**
+  * Build the cache key of an IP's failure count.
+  *
+  * The IP is hashed, so the key only holds characters
+  * that every OpenCart cache engine accepts.
+  *
+  * @param string $clientIp Client IP address.
+  * @return string Cache key.
+  */
+ private function rateLimitKey(string $clientIp): string
+ {
+  return 'mobipaid.ratelimit.' . hash('sha256', $clientIp);
+ }
+
+ /**
+  * Answer the webhook with a status and a fixed plain text body.
+  *
+  * The body is the reason phrase, so no order data
+  * is ever echoed back.
+  *
+  * @param int $status HTTP status code.
+  * @return void
+  */
+ private function respond(int $status)
+ {
+  $text = self::STATUS_TEXT[$status];
+
+  $this->response->addHeader('HTTP/1.1 ' . $status . ' ' . $text);
+  $this->response->addHeader('Content-Type: text/plain; charset=utf-8');
+  $this->response->setOutput($text);
+ }
 }

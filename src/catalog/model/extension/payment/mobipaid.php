@@ -1,32 +1,40 @@
 <?php
-/* Mobipaid model
- *
- * @version 1.0.01
- * @date 2018-09-26
- *
- */
-include_once(dirname(__FILE__) . '/../../mobipaid/mobipaid.php');
 
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
+ */
+
+require_once __DIR__ . '/../../mobipaid/mobipaid.php';
+
+/**
+ * Catalog model OpenCart loads for the Mobipaid payment extension.
+ *
+ * Sets the method code, title and logo; everything else
+ * is shared through ModelMobipaidMobipaid.
+ *
+ * @since 1.0.0
+ */
 class ModelExtensionPaymentMobipaid extends ModelMobipaidMobipaid
 {
-	/**
-	 * this variable is Code
-	 *
-	 * @var string $code
-	 */
-	protected $code = 'mobipaid';
+ /**
+  * Payment method code.
+  *
+  * @var string
+  */
+ protected $code = 'mobipaid';
 
-	/**
-	 * this variable is title
-	 *
-	 * @var string $title
-	 */
-	protected $title = 'FRONTEND_PM_MOBIPAID';
+ /**
+  * Language key of the default payment method title.
+  *
+  * @var string
+  */
+ protected $title = 'FRONTEND_PM_MOBIPAID';
 
-	/**
-	 * this variable is logo
-	 *
-	 * @var string $logo
-	 */
-	protected $logo = 'mobipaid.png';
+ /**
+  * Logo file name in image/mobipaid of the theme.
+  *
+  * @var string
+  */
+ protected $logo = 'mobipaid.png';
 }

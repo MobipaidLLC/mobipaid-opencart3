@@ -1,18 +1,26 @@
 <?php
-/* Mobipaid checkout controller
- *
- * @version 1.0.0
- * @date 2020-05-27
- *
+
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
  */
-include_once(dirname(__FILE__) . '/../mobipaid/mobipaid.php');
 
-class ControllerCheckoutMobipaid extends ControllerMobipaid {
+require_once __DIR__ . '/../mobipaid/mobipaid.php';
 
-	/**
-	 * this variable is Code
-	 *
-	 * @var string $code
-	 */
-	protected $code = "mobipaid";
+/**
+ * Catalog controller at checkout/mobipaid.
+ *
+ * Its index() creates the Mobipaid payment link for the order
+ * in the session and redirects the customer to it.
+ *
+ * @since 1.0.0
+ */
+class ControllerCheckoutMobipaid extends ControllerMobipaid
+{
+ /**
+  * Payment method code.
+  *
+  * @var string
+  */
+ protected $code = 'mobipaid';
 }
