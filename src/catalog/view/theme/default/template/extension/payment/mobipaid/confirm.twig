@@ -1,7 +1,10 @@
+{% if description %}
+<p>{{ description }}</p>
+{% endif %}
 <form action="{{ action }}" method="post">
-<div class="buttons">
+ <div class="buttons">
   <div class="pull-right">
-    <input type="submit" value="{{ button_confirm }}" id="button-confirm" class="btn btn-primary" />
+   <input type="submit" value="{{ button_confirm }}" id="button-confirm" class="btn btn-primary" />
   </div>
-</div>  
+ </div>
 </form>

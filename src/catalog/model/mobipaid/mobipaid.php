@@ -1,247 +1,344 @@
 <?php
-/* Mobipaid payment method model
- *
- * @version 1.0.0
- * @date 2020-05-27
- *
- */
-include_once(dirname(__FILE__) . '/../../controller/mobipaid/mobipaid.php');
-include_once(dirname(__FILE__) . '/../../controller/mobipaid/mobipaidapi.php');
 
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
+ */
+
+require_once __DIR__ . '/../../controller/mobipaid/mobipaidapi.php';
+
+/**
+ * Shared catalog model of the Mobipaid payment method.
+ *
+ * Offers the method at checkout, stores payment attempts and results,
+ * runs refunds and writes the redacted Mobipaid log.
+ *
+ * @since 1.0.0
+ */
 class ModelMobipaidMobipaid extends Model
 {
-	/**
-	 * this variable is Code
-	 *
-	 * @var string $code
-	 */
-	protected $code = '';
+ /**
+  * Order status used for paid orders when none is configured (OpenCart "Processing").
+  */
+ public const DEFAULT_PROCESSING_STATUS_ID = 2;
 
-	/**
-	 * this variable is title
-	 *
-	 * @var string $title
-	 */
-	protected $title = '';
+ /**
+  * Order status used for failed payments when none is configured (OpenCart "Failed").
+  */
+ public const DEFAULT_FAILED_STATUS_ID = 10;
 
-	/**
-	 * this variable is logo
-	 *
-	 * @var string $logo
-	 */
-	protected $logo = '';
+ /**
+  * Order status that triggers a refund when none is configured (OpenCart "Refunded").
+  */
+ public const DEFAULT_REFUND_STATUS_ID = 11;
 
-	/**
-	 * Get the Method
-	 * this funtion is the OpenCart funtion
-	 *
-	 * @param string $address
-	 * @param int $total
-	 * @return  array
-	 */
-	public function getMethod($address, $total) {
-		$this->language->load('extension/payment/mobipaid');
-		$query = $this->db->query("SELECT * FROM " . DB_PREFIX . "zone_to_geo_zone WHERE geo_zone_id = '" . (int)$this->config->get('payment_' . $this->code . '_geo_zone_id') . "' AND country_id = '" . (int)$address['country_id'] . "' AND (zone_id = '" . (int)$address['zone_id'] . "' OR zone_id = '0')");
+ /**
+  * Log file written in the OpenCart logs folder.
+  */
+ public const LOG_FILE = 'mobipaid.log';
 
-		if ($this->config->get('payment_' . $this->code . '_total') > 0 && $this->config->get('payment_' . $this->code . '_total') > $total) {
-			$status = false;
-		} elseif (!$this->config->get('payment_' . $this->code . '_geo_zone_id')) {
-			$status = true;
-		} elseif ($query->num_rows) {
-			$status = true;
-		} else {
-			$status = false;
-		}
-		$method_data = array();
-		if ($status) {
-			$method_data = array(
-				'code'       	=> $this->code,
-				'title'      	=> $this->language->get($this->title),
-				'logo'			=> $this->getLogo(),
-				'terms'		 	=> '',
-				'sort_order' 	=> ''
-			);
-		}
-		return $method_data;
-	}
+ /**
+  * Payment method code, set by the extension model.
+  *
+  * @var string
+  */
+ protected $code = '';
 
-	public function log($log_message)
-	{
-		$file_name = DIR_LOGS . 'mobipaid-' . date('d-m-Y') . '.log';
-		$time = date('d-m-Y h:i:sa - ');
-		file_put_contents($file_name, $time . $log_message . "\n", FILE_APPEND);
-	}
+ /**
+  * Language key of the default payment method title.
+  *
+  * @var string
+  */
+ protected $title = '';
 
-	/**
-	 * get the payment method logo
-	 *
-	 * @return string
-	 */
-	public function getLogo() {
+ /**
+  * Logo file name in image/mobipaid of the theme.
+  *
+  * @var string
+  */
+ protected $logo = '';
 
-		if (file_exists('catalog/view/theme/' . $this->config->get('config_template') . '/image/mobipaid/' . $this->logo)) {
-			$logo_html = '<img src="catalog/view/theme/' . $this->config->get('config_template') . '/image/mobipaid/' . $this->logo . '" border="0" style="height:35px;">';
-		} else {
-			$logo_html = '<img src="catalog/view/theme/default/image/mobipaid/' . $this->logo . '" border="0" style="height:35px;">';
-		}
-		return $logo_html;
-	}
+ /**
+  * Offer the payment method at checkout.
+  *
+  * The method is shown when it is enabled for the address geo zone; the
+  * configured title is used, with the translated name as fallback.
+  *
+  * @param array $address Payment address.
+  * @param float $total Order total.
+  * @return array Method data, or an empty array when not available.
+  */
+ public function getMethod($address, $total)
+ {
+  $this->load->language('extension/payment/mobipaid');
 
-	/**
-	 * Get the product price
-	 *
-	 * @param   string  $product_id
-	 * @return  boolean|array
-	 */
-	function getProductPrice($product_id)
-	{
-		$query = $this->db->query("SELECT price FROM " . DB_PREFIX . "product WHERE product_id = '" . (int)$product_id . "'");
-		if ($query->num_rows) {
-			return $query->row['price'];
-		}
-		return false;
-	}
+  $geoZoneId = (int)$this->config->get('payment_' . $this->code . '_geo_zone_id');
+  $query = $this->db->query(
+   "SELECT * FROM `" . DB_PREFIX . "zone_to_geo_zone` WHERE geo_zone_id = '" . $geoZoneId
+    . "' AND country_id = '" . (int)($address['country_id'] ?? 0)
+    . "' AND (zone_id = '" . (int)($address['zone_id'] ?? 0) . "' OR zone_id = '0')"
+  );
 
+  if ($geoZoneId && !$query->num_rows) {
+   return [];
+  }
 
-	/**
-	 * this function is getCartAmount
-	 *
-	 * @return array $totals
-	 */
-	public function getCartAmount(){
-		$this->load->model('setting/extension');
+  $title = trim((string)$this->config->get('payment_' . $this->code . '_title'));
 
-		$totals = array();
-		$taxes = $this->cart->getTaxes();
-		$total = 0;
+  return [
+   'code' => $this->code,
+   'title' => '' !== $title ? $title : $this->language->get($this->title),
+   'logo' => $this->getLogo(),
+   'terms' => '',
+   'sort_order' => (int)$this->config->get('payment_' . $this->code . '_sort_order'),
+  ];
+ }
 
-		// Because __call can not keep var references so we put them into an array.
-		$total_data = array(
-			'totals' => &$totals,
-			'taxes'  => &$taxes,
-			'total'  => &$total
-		);
+ /**
+  * Get the configured order status of a payment outcome.
+  *
+  * Falls back to the OpenCart default status of the same name
+  * when the merchant has not chosen one yet.
+  *
+  * @param string $type processing, failed or refund.
+  * @return int Order status ID.
+  */
+ public function getOrderStatusId(string $type): int
+ {
+  $defaults = [
+   'processing' => self::DEFAULT_PROCESSING_STATUS_ID,
+   'failed' => self::DEFAULT_FAILED_STATUS_ID,
+   'refund' => self::DEFAULT_REFUND_STATUS_ID,
+  ];
+  $configured = (int)$this->config->get('payment_mobipaid_' . $type . '_status_id');
 
-		// Display prices
-		if ($this->customer->isLogged() || !$this->config->get('config_customer_price')) {
-			$sort_order = array();
+  return $configured > 0 ? $configured : $defaults[$type];
+ }
 
-			$results = $this->model_setting_extension->getExtensions('total');
+ /**
+  * Write an informational message when the debug log is enabled.
+  *
+  * Used for the normal payment flow; the message and context
+  * are redacted before they are written.
+  *
+  * @param string $message Message text.
+  * @param array $context Extra data, redacted before writing.
+  * @return void
+  */
+ public function log($message, array $context = [])
+ {
+  if ($this->config->get('payment_mobipaid_debug')) {
+   $this->writeLog('INFO', (string)$message, $context);
+  }
+ }
 
-			foreach ($results as $key => $value) {
-				$sort_order[$key] = $this->config->get($value['code'] . '_sort_order');
-			}
+ /**
+  * Write a warning, whether or not the debug log is enabled.
+  *
+  * Used for rejected webhooks and failed API calls, which
+  * the merchant must be able to see after the fact.
+  *
+  * @param string $message Message text.
+  * @param array $context Extra data, redacted before writing.
+  * @return void
+  */
+ public function warning($message, array $context = [])
+ {
+  $this->writeLog('WARNING', (string)$message, $context);
+ }
 
-			array_multisort($sort_order, SORT_ASC, $results);
+ /**
+  * Get the stored payment attempt of an order.
+  *
+  * Holds the Mobipaid reference and the secret that signs
+  * the webhook token of the latest attempt.
+  *
+  * @param int $orderId Order ID.
+  * @return array|false Row with transaction_id and secret_key, or false.
+  */
+ public function getPaymentMobipaidData($orderId)
+ {
+  $query = $this->db->query(
+   "SELECT * FROM `" . DB_PREFIX . "payment_mobipaid_data` WHERE order_id = '" . (int)$orderId
+    . "' ORDER BY id DESC LIMIT 1"
+  );
 
-			foreach ($results as $result) {
-				if ($this->config->get('total_' . $result['code'] . '_status')) {
-					$this->load->model('extension/total/' . $result['code']);
+  return $query->num_rows ? $query->row : false;
+ }
 
-					// We have to put the totals in an array so that they pass by reference.
-					$this->{'model_extension_total_' . $result['code']}->getTotal($total_data);
-				}
-			}
+ /**
+  * Store a new payment attempt of an order.
+  *
+  * The reference and secret replace those of an earlier attempt,
+  * so only the latest payment link can update the order.
+  *
+  * @param int $orderId Order ID.
+  * @param string $transactionId Mobipaid reference.
+  * @param string $secretKey Per-order webhook secret.
+  * @return void
+  */
+ public function saveTransaction($orderId, $transactionId, $secretKey)
+ {
+  $orderId = (int)$orderId;
+  $transactionId = $this->db->escape((string)$transactionId);
+  $secretKey = $this->db->escape((string)$secretKey);
 
-			$sort_order = array();
+  if ($this->getPaymentMobipaidData($orderId)) {
+   $this->db->query(
+    "UPDATE `" . DB_PREFIX . "payment_mobipaid_data` SET transaction_id = '" . $transactionId
+     . "', secret_key = '" . $secretKey . "' WHERE order_id = '" . $orderId . "'"
+   );
+   return;
+  }
 
-			foreach ($totals as $key => $value) {
-				$sort_order[$key] = $value['sort_order'];
-			}
+  $this->db->query(
+   "INSERT INTO `" . DB_PREFIX . "payment_mobipaid_data` SET order_id = '" . $orderId
+    . "', transaction_id = '" . $transactionId . "', secret_key = '" . $secretKey . "'"
+  );
+ }
 
-			array_multisort($sort_order, SORT_ASC, $totals);
-		}
+ /**
+  * Get the latest payment result of an order.
+  *
+  * Used to ignore repeated webhooks for a paid order
+  * and to find the payment to refund.
+  *
+  * @param int $orderId Order ID.
+  * @return array|false Payment result row, or false.
+  */
+ public function getMobipaidOrder($orderId)
+ {
+  $query = $this->db->query(
+   "SELECT * FROM `" . DB_PREFIX . "payment_mobipaid_orders` WHERE order_id = '" . (int)$orderId
+    . "' ORDER BY id DESC LIMIT 1"
+  );
 
-		return $totals;
-	}
+  return $query->num_rows ? $query->row : false;
+ }
 
-	/**
-	 * Do refund Payment
-	 *
-	 * @param   array  $order_info
-	 * @param   string  $order_status_id
-	 * @return  array
-	 */
-	public function refundPayment($order_info, $order_status_id) {
-		$order_id = $order_info['order_id'];
-		$query = $this->db->query("SELECT * FROM " . DB_PREFIX . "payment_mobipaid_orders WHERE order_id = '" . (int)$order_id . "'");
-		$mobipaid_order = $query->row;
-		$this->log('refundPayment - mobipaid order : ' . print_r($mobipaid_order, true));
-		$this->log('refundPayment - order Info : ' . print_r($order_info, true));
+ /**
+  * Save a payment result.
+  *
+  * Every value is cast or escaped, because the payment ID, amount
+  * and currency come from the webhook body.
+  *
+  * @param array $data order_id, payment_id, amount, currency and result.
+  * @return void
+  */
+ public function saveOrder($data)
+ {
+  $this->db->query(
+   "INSERT INTO `" . DB_PREFIX . "payment_mobipaid_orders` SET order_id = '" . (int)$data['order_id']
+    . "', payment_id = '" . $this->db->escape((string)$data['payment_id'])
+    . "', amount = '" . (float)$data['amount']
+    . "', currency = '" . $this->db->escape(substr((string)$data['currency'], 0, 3))
+    . "', result = '" . $this->db->escape(substr((string)$data['result'], 0, 8)) . "'"
+  );
+ }
 
-		if (empty($mobipaid_order)) {
-			return array('status' => false, 'errorMessage' => 'ERROR_MOBIPAID_REFUND_PAYMENT');
-		}
+ /**
+  * Refund the Mobipaid payment of an order when it moves to the refund status.
+  *
+  * Called from the order history API (see README); every other status
+  * change passes through untouched, and a payment is refunded only once.
+  *
+  * @param array $orderInfo Order from checkout/order getOrder().
+  * @param int $orderStatusId New order status ID.
+  * @return array status, order_status_id and successMessage or errorMessage.
+  */
+ public function refundPayment($orderInfo, $orderStatusId)
+ {
+  $result = ['status' => true, 'order_status_id' => (int)$orderStatusId, 'successMessage' => 'text_success'];
 
-		$status_refund_id = $this->config->get('payment_mobipaid_refund_status_id');
-		$this->log('refundPayment - status refund id : ' . print_r($status_refund_id, true));
+  if ((int)$orderStatusId !== $this->getOrderStatusId('refund')) {
+   return $result;
+  }
 
-		$payment_id = $mobipaid_order['payment_id'];
+  $payment = $this->getMobipaidOrder($orderInfo['order_id'] ?? 0);
 
-		$payment_result['order_status_id'] = $order_status_id;
+  if ($payment && 'refunded' === $payment['result']) {
+   $result['successMessage'] = 'SUCCESS_MOBIPAID_REFUND_PAYMENT';
+   return $result;
+  }
 
-		if ($order_status_id == $status_refund_id) {
-			$body = array(
-				'email'		=> $order_info['email'],
-				'amount'	=> (float)$mobipaid_order['amount']
-			);
+  if (!$payment || 'success' !== $payment['result'] || !MobipaidSecurity::isValidPaymentId($payment['payment_id'])) {
+   return $this->refundError($orderStatusId, 'ERROR_MOBIPAID_REFUND_PAYMENT');
+  }
 
-			$this->log('refundPayment - payment ID : ' . $payment_id);
-			$this->log('refundPayment - body : ' . print_r($body, true));
-			MobipaidApi::$access_key = $this->config->get('payment_mobipaid_access_key');
-			$results = MobipaidApi::doRefund($payment_id, $body);
-			$results = json_decode($results, true);
-			$this->log('refundPayment - result : ' . print_r($results, true));
+  MobipaidApi::configure($this->config->get('payment_mobipaid_access_key'));
+  $response = MobipaidApi::doRefund($payment['payment_id'], [
+   'email' => (string)($orderInfo['email'] ?? ''),
+   'amount' => (float)$payment['amount'],
+  ]);
+  $this->log('Mobipaid refund response for order #' . (int)$payment['order_id'], $response);
 
-			if ('refund' === $results['status']) {
-				$payment_result['successMessage'] = 'SUCCESS_MOBIPAID_REFUND_PAYMENT';
-				$payment_result['status'] = true;
-				return $payment_result;
-			}
+  if ('refund' !== ($response['body']['status'] ?? '')) {
+   $this->warning('Mobipaid refund failed for order #' . (int)$payment['order_id'], $response);
+   return $this->refundError($orderStatusId, 'FAILED_MOBIPAID_REFUND_PAYMENT');
+  }
 
-			$payment_result['successMessage'] = 'FAILED_MOBIPAID_REFUND_PAYMENT';
-			$payment_result['status'] = false;
-			return $payment_result;
-		}
-	}
+  $this->db->query(
+   "UPDATE `" . DB_PREFIX . "payment_mobipaid_orders` SET result = 'refunded' WHERE id = '" . (int)$payment['id'] . "'"
+  );
+  $result['successMessage'] = 'SUCCESS_MOBIPAID_REFUND_PAYMENT';
 
-	/**
-	 * Save the Mobipaid Order data into the database
-	 *
-	 * @param array $data
-	 * @return  void
-	 */
-	public function saveOrder($data) {
-		$this->db->query("INSERT INTO `" . DB_PREFIX . "payment_mobipaid_orders` (order_id, payment_id, amount, currency, result ) VALUES ('" . (int)$data['order_id'] . "', '" . $data['payment_id'] . "', " . $data['amount'] . ", '" . $data['currency'] . "', '" . $data['result'] . "')");
-	}
+  return $result;
+ }
 
+ /**
+  * Build the result of a refund that did not happen.
+  *
+  * The order history API shows the message and keeps
+  * the order in its current status.
+  *
+  * @param int $orderStatusId Requested order status ID.
+  * @param string $message Language key of the error.
+  * @return array status false, order_status_id and errorMessage.
+  */
+ protected function refundError($orderStatusId, string $message): array
+ {
+  return ['status' => false, 'order_status_id' => (int)$orderStatusId, 'errorMessage' => $message];
+ }
 
-	/**
-	 * this funxtion is get Payment Mobipaid data
-	 *
-	 * @return boolean | array
-	 */
-	public function getPaymentMobipaidData($order_id)
-	{
-		$query = $this->db->query("SELECT * FROM " . DB_PREFIX . "payment_mobipaid_data WHERE order_id = '" . (int)$order_id . "'");
-		if ($query->num_rows) {
-			return $query->row;
-		}
-		return false;
-	}
+ /**
+  * Build the logo shown next to the payment method.
+  *
+  * The logo of the active theme is used when it has one,
+  * otherwise the one shipped with the default theme.
+  *
+  * @return string Image HTML.
+  */
+ protected function getLogo()
+ {
+  $theme = basename((string)$this->config->get('config_template'));
+  $path = 'catalog/view/theme/' . $theme . '/image/mobipaid/' . $this->logo;
 
+  if ('' === $theme || !is_file(DIR_APPLICATION . 'view/theme/' . $theme . '/image/mobipaid/' . $this->logo)) {
+   $path = 'catalog/view/theme/default/image/mobipaid/' . $this->logo;
+  }
 
-	/**
-	 * this function is update Mobipaid Data
-	 *
-	 * @return Void
-	 */
-	public function updateMobipaidData($order_id = 0, $params = '', $value = '')
-	{
-		if (!$this->getPaymentMobipaidData($order_id)) {
-			$this->db->query("insert into " . DB_PREFIX . "payment_mobipaid_data (" . $params . ") values('" . $value . "')");
-		} else {
-			$this->db->query("update " . DB_PREFIX . "payment_mobipaid_data set " . $params . "='" . $value . "' where order_id=" . (int)$order_id);
-		}
-	}
+  return '<img src="' . htmlspecialchars($path, ENT_QUOTES, 'UTF-8') . '" alt="Mobipaid" style="height:35px;" />';
+ }
+
+ /**
+  * Append one redacted line to the Mobipaid log.
+  *
+  * Card numbers, keys, tokens and personal data are masked
+  * before anything reaches the disk.
+  *
+  * @param string $level Log level.
+  * @param string $message Message text.
+  * @param array $context Extra data.
+  * @return void
+  */
+ private function writeLog(string $level, string $message, array $context)
+ {
+  $line = date('Y-m-d H:i:s') . ' ' . $level . ' ' . MobipaidSecurity::redact($message);
+
+  if ([] !== $context) {
+   $line .= ' ' . json_encode(MobipaidSecurity::redact($context), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+  }
+
+  file_put_contents(DIR_LOGS . self::LOG_FILE, $line . "\n", FILE_APPEND | LOCK_EX);
+ }
 }

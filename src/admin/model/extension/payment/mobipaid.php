@@ -1,153 +1,84 @@
 <?php
-/* Mobipaid model in admin
- * to select, insert, update into the plugin database and create the plugin database
- *
- * @version 1.0.0
- * @date 2020-05-27
- *
+
+/**
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
  */
-class ModelExtensionPaymentMobipaid extends Model {
 
-	/**
-	 * Get language ID
-	 *
-	 * @return array
-	 */
-	public function getLangId() {
-		$this->load->model('localisation/language');
+/**
+ * Admin model of the Mobipaid payment extension.
+ *
+ * Creates and upgrades the tables that hold payment attempts and results,
+ * and names the OpenCart order statuses preselected in the settings.
+ *
+ * @since 1.0.0
+ */
+class ModelExtensionPaymentMobipaid extends Model
+{
+ /**
+  * OpenCart "Processing" status, preselected for paid orders.
+  */
+ public const DEFAULT_PROCESSING_STATUS_ID = 2;
 
-		$langs = $this->model_localisation_language->getLanguages();
+ /**
+  * OpenCart "Failed" status, preselected for failed payments.
+  */
+ public const DEFAULT_FAILED_STATUS_ID = 10;
 
-		$lang_id['en'] = 0;
-		$lang_id['de'] = 0;
-		foreach ($langs as $lang) {
-			if (substr($lang['code'], 0, 2) == 'en') {
-				$lang_id['en'] = $lang['language_id'];
-			}
-			if (substr($lang['code'], 0, 2) == 'de') {
-				$lang_id['de'] = $lang['language_id'];
-			}
-		}
-		return $lang_id;
-	}
+ /**
+  * OpenCart "Refunded" status, preselected as the status that refunds a payment.
+  */
+ public const DEFAULT_REFUND_STATUS_ID = 11;
 
-	/**
-	 * Get custom fields
-	 *
-	 * @return array
-	 */
-	public function getCustomFields() {
-		$language_id = (int)$this->config->get('config_language_id');
-		$query = $this->db->query("SELECT * FROM " . DB_PREFIX . "custom_field_description WHERE language_id = '" . $language_id . "'");
+ /**
+  * Create the Mobipaid tables.
+  *
+  * Uses CREATE TABLE IF NOT EXISTS, so installing again keeps
+  * existing data; older tables are upgraded afterwards.
+  *
+  * @return void
+  */
+ public function install()
+ {
+  $this->db->query(
+   "CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "payment_mobipaid_orders` (
+    `id` INT(11) NOT NULL AUTO_INCREMENT,
+    `order_id` INT(11) NOT NULL,
+    `payment_id` VARCHAR(64) NOT NULL,
+    `amount` DECIMAL(15,4) NOT NULL,
+    `currency` VARCHAR(3) NOT NULL,
+    `result` VARCHAR(8) NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `order_id` (`order_id`)
+   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+  );
 
-		return $query->rows;
-	}
+  $this->db->query(
+   "CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "payment_mobipaid_data` (
+    `id` INT(11) NOT NULL AUTO_INCREMENT,
+    `order_id` INT(11) NOT NULL,
+    `secret_key` VARCHAR(32) NOT NULL,
+    `transaction_id` VARCHAR(32) NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `order_id` (`order_id`)
+   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+  );
 
-	/**
-	 * Get custom fields values
-	 *
-	 * @return array
-	 */
-	public function getCustomFieldValues() {
-		$language_id = (int)$this->config->get('config_language_id');
-		$query = $this->db->query("SELECT * FROM " . DB_PREFIX . "custom_field_value_description WHERE language_id = '" . $language_id . "'");
+  $this->upgrade();
+ }
 
-		return $query->rows;
-	}
-
-	/**
-	 * Adding Mobipaid order statuses into the opencart database
-	 *
-	 * @return void
-	 */
-	public function addCustomOrderStatuses() {
-		$lang_id = $this->getLangId();
-		$this->load->model('localisation/order_status');
-
-		$data['order_statuses'] = $this->model_localisation_order_status->getOrderStatuses();
-
-		$is_add_processing = true;
-		$is_add_refund = true;
-		$is_add_failed = true;
-
-		foreach ($data['order_statuses'] as $key => $value) {
-			if ($this->config->get('config_language_id') == $lang_id['en'] && $value['name'] == "Processing") {
-				$is_add_processing = false;
-			}
-			if ($this->config->get('config_language_id') == $lang_id['de'] && $value['name'] == "Verarbeitung") {
-				$is_add_processing = false;
-			}
-			if ($this->config->get('config_language_id') == $lang_id['en'] && $value['name'] == "Failed") {
-				$is_add_failed = false;
-			}
-			if ($this->config->get('config_language_id') == $lang_id['de'] && $value['name'] == "Gescheitert") {
-				$is_add_failed = false;
-			}
-			if ($this->config->get('config_language_id') == $lang_id['en'] && $value['name'] == "Refunded") {
-				$is_add_refund = false;
-			}
-			if ($this->config->get('config_language_id') == $lang_id['de'] && $value['name'] == "Gutschrift") {
-				$is_add_refund = false;
-			}
-		}
-
-		if ($this->config->get('config_language_id') == $lang_id['en'] || $this->config->get('config_language_id') == $lang_id['de']) {
-			if ($is_add_processing) {
-				if ($lang_id['en'] > 0) {
-					$data['order_status'][$lang_id['en']]['name'] = "Processing";
-				}
-				if ($lang_id['de'] > 0) {
-					$data['order_status'][$lang_id['de']]['name'] = "Verarbeitung";
-				}
-				$this->model_localisation_order_status->addOrderStatus($data);
-			}
-
-			if ($is_add_failed) {
-				if ($lang_id['en'] > 0) {
-					$data['order_status'][$lang_id['en']]['name'] = "Failed";
-				}
-				if ($lang_id['de'] > 0) {
-					$data['order_status'][$lang_id['de']]['name'] = "Gescheitert";
-				}
-				$this->model_localisation_order_status->addOrderStatus($data);
-			}
-
-			if ($is_add_refund) {
-				if ($lang_id['en'] > 0) {
-					$data['order_status'][$lang_id['en']]['name'] = "Refunded";
-				}
-				if ($lang_id['de'] > 0) {
-					$data['order_status'][$lang_id['de']]['name'] = "Gutschrift";
-				}
-				$this->model_localisation_order_status->addOrderStatus($data);
-			}
-		}
-	}
-
-	/**
-	 * Install the Mobipaid module
-	 *
-	 * @return void
-	 */
-	public function install() {
-		$this->db->query("
-			CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "payment_mobipaid_orders` (
-					`id` INT(11) NOT NULL AUTO_INCREMENT,
-					`order_id` INT(11) NOT NULL,
-					`payment_id` VARCHAR(32) NOT NULL,
-					`amount` DECIMAL(15,4) NOT NULL,
-					`currency` VARCHAR(3) NOT NULL,
-					`result` VARCHAR(8) NOT NULL,
-					PRIMARY KEY (`id`)
-			) ENGINE=MyISAM; ");
-
-		$this->db->query("
-			CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "payment_mobipaid_data` (
-					`id` INT(11) NOT NULL AUTO_INCREMENT,
-					`order_id` INT(11) NOT NULL,
-					`secret_key` VARCHAR(32) NOT NULL,
-					`transaction_id` VARCHAR(32) NOT NULL,
-					PRIMARY KEY (`id`)
-			) ENGINE=MyISAM; ");
-	}
+ /**
+  * Bring tables created by 1.0.0 up to date.
+  *
+  * Widens the payment ID column; run on install and on every
+  * settings save, and safe to run any number of times.
+  *
+  * @return void
+  */
+ public function upgrade()
+ {
+  $this->db->query(
+   "ALTER TABLE `" . DB_PREFIX . "payment_mobipaid_orders` MODIFY `payment_id` VARCHAR(64) NOT NULL"
+  );
+ }
 }

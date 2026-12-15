@@ -1,152 +1,290 @@
 <?php
-/**
-* 2020 Mobipaid
-*
-* NOTICE OF Mobipaid
-*
-* This source file is subject to the General Public License) (GPL 3.0)
-* that is bundled with this package in the file LICENSE.txt.
-* It is also available through the world-wide-web at this URL:
-* http://opensource.org/licenses/gpl-3.0.php
-* If you did not receive a copy of the license and are unable to
-* obtain it through the world-wide-web, please send an email
-* to license@prestashop.com so we can send you a copy immediately.
-*
-*  @author    Mobipaid <info@mobipaid.com>
-*  @copyright 2020 Mobipaid
-*  @license   https://www.gnu.org/licenses/gpl-3.0.html  General Public License (GPL 3.0)
-*  International Registered Trademark & Property of Mobipaid
-*/
 
 /**
- * Handles POS Link, Refunds and other API requests.
+ * Copyright © Mobipaid.
+ * Licensed under the GNU General Public License v3.0 or later; see LICENSE.
+ */
+
+require_once __DIR__ . '/mobipaidsecurity.php';
+
+/**
+ * Static client for the Mobipaid REST API.
+ *
+ * Calls only the fixed Mobipaid hosts over verified TLS 1.2+, never follows redirects,
+ * and retries only idempotent GET requests; every call returns the same array shape.
  *
  * @since 1.0.0
  */
 class MobipaidApi
 {
+ /**
+  * Extension version, sent in the User-Agent header and shown in the admin.
+  */
+ public const VERSION = '1.1.0';
 
-	/**
-	 * API Access Key
-	 *
-	 * @var string
-	 */
-	public static $access_key;
+ /**
+  * Hosts this client is allowed to call; any other host is refused (SSRF protection).
+  */
+ public const ALLOWED_HOSTS = ['live.mobipaid.io', 'test.mobipaid.io'];
 
-	/**
-	 * Is use test server or not
-	 *
-	 * @var bool
-	 */
-	public static $is_test_mode = false;
+ /**
+  * Total request timeout in seconds, kept below the usual PHP max_execution_time
+  * so a slow upstream cannot tie up PHP workers.
+  */
+ public const TIMEOUT = 30;
 
-	/**
-	 * API live url
-	 *
-	 * @var string
-	 */
-	public static $api_live_url = 'https://live.mobipaid.io/v2';
+ /**
+  * Connection timeout in seconds.
+  */
+ public const CONNECT_TIMEOUT = 10;
 
-	/**
-	 * API test url
-	 *
-	 * @var string
-	 */
-	public static $api_test_url = 'https://stagetest.mobipaid.io/v2';
+ /**
+  * Maximum attempts for idempotent GET requests; POST is sent once.
+  */
+ public const MAX_GET_ATTEMPTS = 3;
 
-	/**
-	 * Get API url
-	 *
-	 * @return string
-	 */
-	public static function getApiUrl()
-	{
-		if (self::$is_test_mode) {
-			return self::$api_test_url;
-		}
-		return self::$api_live_url;
-	}
+ /**
+  * Base URL of the live (production) API.
+  */
+ public const LIVE_URL = 'https://live.mobipaid.io/v2';
 
-	/**
-	 * Send request to the API
-	 *
-	 * @param string $url Url.
-	 * @param array  $body Body.
-	 * @param string $method Method.
-	 *
-	 * @return array
-	 */
-	public static function sendRequest($url, $body = '', $method = 'GET')
-	{
-		$headers = array(
-				"Authorization:Bearer " . self::$access_key
-			);
-		if ('POST' === $method || 'PUT' === $method) {
-			array_push($headers, "content-type: application/json");
-		}
+ /**
+  * Base URL of the sandbox API, used for mp_test_ access keys.
+  */
+ public const TEST_URL = 'https://test.mobipaid.io/v2';
 
-		$data = json_encode($body);
-		$curl = curl_init();
+ /**
+  * Bearer access key used by the next requests, set by configure().
+  *
+  * @var string
+  */
+ public static $access_key = '';
 
-		curl_setopt_array($curl, array(
-		  CURLOPT_CUSTOMREQUEST => strtoupper($method),
-		  CURLOPT_URL => $url,
-		  CURLOPT_RETURNTRANSFER => true,
-		  CURLOPT_TIMEOUT => 70,
-		  CURLOPT_SSL_VERIFYPEER => false,
-		  CURLOPT_POSTFIELDS => $data,
-		  CURLOPT_HTTPHEADER => $headers,
-		));
+ /**
+  * Whether requests go to the sandbox host instead of the live host.
+  *
+  * @var bool
+  */
+ public static $is_test_mode = false;
 
-		$response = curl_exec($curl);
-		$err = curl_error($curl);
-		curl_close($curl);
+ /**
+  * Function that sends one HTTP request; null uses cURL.
+  * Tests replace it to answer without network access.
+  *
+  * @var callable|null
+  */
+ public static $transport = null;
 
-		if ($err) {
-			echo "cURL Error #:" . $err;
-		}
+ /**
+  * First retry delay in microseconds; doubled on every further retry.
+  *
+  * @var int
+  */
+ public static $backoff_us = 250000;
 
-		return $response;
-	}
+ /**
+  * Set the access key used by the next requests.
+  *
+  * Non-string keys are stored as an empty string, which sendRequest()
+  * then refuses; mp_test_ keys switch to the sandbox host.
+  *
+  * @param mixed $accessKey Access key from the extension settings.
+  * @return void
+  */
+ public static function configure($accessKey): void
+ {
+  self::$access_key = is_string($accessKey) ? trim($accessKey) : '';
+  self::$is_test_mode = MobipaidSecurity::isTestKey(self::$access_key);
+ }
 
-	/**
-	 * Get pos link url with the API.
-	 *
-	 * @param array $body Body.
-	 *
-	 * @return array
-	 */
-	public static function generatePosLink($body)
-	{
-		$url = self::getApiUrl() . '/pos/generate-link';
-		return self::sendRequest($url, $body, 'POST');
-	}
+ /**
+  * Get the API base URL for the configured environment.
+  *
+  * Returns the sandbox URL for test keys and the live URL otherwise;
+  * endpoint paths are appended by the caller.
+  *
+  * @return string API base URL without a trailing slash.
+  */
+ public static function getApiUrl(): string
+ {
+  return self::$is_test_mode ? self::TEST_URL : self::LIVE_URL;
+ }
 
-	/**
-	 * Do refund with the API.
-	 *
-	 * @param string $payment_id Payment ID.
-	 * @param array  $body Body.
-	 *
-	 * @return array
-	 */
-	public static function doRefund($payment_id, $body)
-	{
-		$url = self::getApiUrl() . '/refunds/' . $payment_id;
-		return self::sendRequest($url, $body, 'POST');
-	}
+ /**
+  * Send an HTTP request to the Mobipaid API.
+  *
+  * Refuses non-Mobipaid URLs, unknown methods and invalid keys, and retries
+  * GET requests on network errors, 429 and 5xx with exponential backoff.
+  *
+  * @param string $url API endpoint URL on an allowed Mobipaid host.
+  * @param array $body Request body, sent as JSON for POST.
+  * @param string $method GET or POST.
+  *
+  * @return array Status code (0 when the request did not complete) and decoded JSON body.
+  */
+ public static function sendRequest(string $url, array $body = [], string $method = 'GET'): array
+ {
+  $method = strtoupper($method);
 
+  if (!self::isAllowedUrl($url) || !in_array($method, ['GET', 'POST'], true)) {
+   return self::errorResponse('Refused to call a non-Mobipaid URL or method.');
+  }
 
-	/**
-	 * Get payment detail with the API.
-	 *
-	 * @param string $payment_id Payment ID.
-	 *
-	 * @return array
-	 */
-	public static function getPayment($payment_id)
-	{
-		$url = self::get_api_url() . '/payments/' . $payment_id;
-		return self::send_request($url);
-	}
+  if (!MobipaidSecurity::isValidAccessKey(self::$access_key)) {
+   return self::errorResponse('Mobipaid access key is missing or invalid.');
+  }
+
+  $headers = [
+   'Authorization: Bearer ' . self::$access_key,
+   'Accept: application/json',
+   'Content-Type: application/json',
+   'User-Agent: Mobipaid-OpenCart/' . self::VERSION,
+  ];
+
+  $payload = 'POST' === $method ? (string)json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : '';
+  $transport = self::$transport ?? [self::class, 'curlTransport'];
+  $attempts = 'GET' === $method ? self::MAX_GET_ATTEMPTS : 1;
+  $result = null;
+
+  for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+   $result = $transport($url, $method, $headers, $payload);
+   $retry = null === $result || 429 === $result['status'] || $result['status'] >= 500;
+
+   if (!$retry || $attempt === $attempts) {
+    break;
+   }
+
+   usleep(self::$backoff_us * (2 ** ($attempt - 1)));
+  }
+
+  if (null === $result) {
+   return self::errorResponse('The Mobipaid API could not be reached.');
+  }
+
+  $decoded = json_decode($result['body'], true);
+
+  return ['response' => ['code' => $result['status']], 'body' => is_array($decoded) ? $decoded : []];
+ }
+
+ /**
+  * Send one HTTP request with cURL.
+  *
+  * Verified TLS 1.2+, https only, no redirects and fixed timeouts;
+  * network errors return null so the caller can decide whether to retry.
+  *
+  * @param string $url Absolute URL.
+  * @param string $method GET or POST.
+  * @param array $headers Raw header lines.
+  * @param string $payload JSON body, empty for GET.
+  * @return array|null Status and body, or null on a network error.
+  */
+ public static function curlTransport(string $url, string $method, array $headers, string $payload): ?array
+ {
+  $curl = curl_init();
+  curl_setopt_array($curl, [
+   CURLOPT_URL => $url,
+   CURLOPT_CUSTOMREQUEST => $method,
+   CURLOPT_POSTFIELDS => 'POST' === $method ? $payload : null,
+   CURLOPT_HTTPHEADER => $headers,
+   CURLOPT_RETURNTRANSFER => true,
+   CURLOPT_TIMEOUT => self::TIMEOUT,
+   CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
+   CURLOPT_FOLLOWLOCATION => false,
+   CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+   CURLOPT_SSL_VERIFYPEER => true,
+   CURLOPT_SSL_VERIFYHOST => 2,
+   CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
+  ]);
+
+  $body = curl_exec($curl);
+  $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+  $failed = false === $body || 0 !== curl_errno($curl);
+
+  return $failed ? null : ['status' => $status, 'body' => (string)$body];
+ }
+
+ /**
+  * Create a hosted payment link for an order.
+  *
+  * Sent once (POST is never retried), so a slow response can never
+  * create a second payment link for the same order.
+  *
+  * @param array $body Payment link request body.
+  * @return array Normalised response.
+  */
+ public static function generatePosLink(array $body): array
+ {
+  return self::sendRequest(self::getApiUrl() . '/pos/generate-link', $body, 'POST');
+ }
+
+ /**
+  * Refund all or part of a payment.
+  *
+  * Sent once (POST is never retried), so a timeout can never refund twice;
+  * an invalid payment ID is refused without calling the API.
+  *
+  * @param mixed $paymentId Mobipaid payment ID.
+  * @param array $body Refund request body (email and amount).
+  * @return array Normalised response.
+  */
+ public static function doRefund($paymentId, array $body): array
+ {
+  if (!MobipaidSecurity::isValidPaymentId($paymentId)) {
+   return self::errorResponse('Invalid payment ID.');
+  }
+
+  return self::sendRequest(self::getApiUrl() . '/refunds/' . rawurlencode((string)$paymentId), $body, 'POST');
+ }
+
+ /**
+  * Get the details of one payment.
+  *
+  * The payment ID is validated and URL-encoded before it is placed in the path;
+  * an invalid ID is refused without calling the API.
+  *
+  * @param mixed $paymentId Mobipaid payment ID.
+  * @return array Normalised response.
+  */
+ public static function getPayment($paymentId): array
+ {
+  if (!MobipaidSecurity::isValidPaymentId($paymentId)) {
+   return self::errorResponse('Invalid payment ID.');
+  }
+
+  return self::sendRequest(self::getApiUrl() . '/payments/' . rawurlencode((string)$paymentId));
+ }
+
+ /**
+  * Tell whether a URL is an https URL on an allowed Mobipaid host.
+  *
+  * URLs with user info or an explicit port are refused too,
+  * so the bearer token can only ever be sent to Mobipaid.
+  *
+  * @param string $url URL to check.
+  * @return bool True when the URL may be called.
+  */
+ public static function isAllowedUrl(string $url): bool
+ {
+  $parts = parse_url($url);
+
+  return is_array($parts)
+   && 'https' === strtolower($parts['scheme'] ?? '')
+   && in_array(strtolower($parts['host'] ?? ''), self::ALLOWED_HOSTS, true)
+   && !isset($parts['port'])
+   && !isset($parts['user']);
+ }
+
+ /**
+  * Build a normalised error response.
+  *
+  * Uses status code 0, so callers can tell a request that never
+  * completed from an HTTP error returned by Mobipaid.
+  *
+  * @param string $message Error message.
+  * @return array Normalised response with the message in the body.
+  */
+ private static function errorResponse(string $message): array
+ {
+  return ['response' => ['code' => 0], 'body' => ['message' => $message]];
+ }
 }
