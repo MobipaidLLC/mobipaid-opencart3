@@ -6,6 +6,7 @@
  */
 
 require_once DIR_CATALOG . 'controller/mobipaid/mobipaidapi.php';
+require_once DIR_CATALOG . 'controller/mobipaid/mobipaidposlink.php';
 
 /**
  * Admin settings page of the Mobipaid payment extension.
@@ -32,6 +33,11 @@ class ControllerExtensionPaymentMobipaid extends Controller
   'status',
   'sort_order',
  ];
+
+ /**
+  * GET /pos codes that end the POS link check: no response, bad key or suspended account.
+  */
+ private const POS_LINK_FINAL_CODES = [0, 401, 403];
 
  /**
   * Validation errors of the submitted form, keyed by field.
@@ -116,8 +122,8 @@ class ControllerExtensionPaymentMobipaid extends Controller
  /**
   * Validate the submitted settings.
   *
-  * Checks the modify permission, the access key format, the order
-  * statuses, the geo zone and the sort order.
+  * Checks the permission, the form fields and finally the access key with the
+  * Mobipaid API; nothing is saved unless every check passes.
   *
   * @param array $orderStatuses Order statuses of the store.
   * @param array $geoZones Geo zones of the store.
@@ -155,11 +161,143 @@ class ControllerExtensionPaymentMobipaid extends Controller
    $this->error['warning'] = $this->language->get('ERROR_FORM');
   }
 
+  if (!$this->error) {
+   $this->checkAccessKey('' === $accessKey ? (string)$this->config->get('payment_mobipaid_access_key') : $accessKey);
+  }
+
   if ($this->error && !isset($this->error['warning'])) {
    $this->error['warning'] = $this->language->get('ERROR_FORM');
   }
 
   return !$this->error;
+ }
+
+ /**
+  * Check the access key with the Mobipaid API and make sure the POS link fits the store.
+  *
+  * Creates the POS link when none exists and adds enabled store currencies
+  * it does not accept yet, the same way the WooCommerce plugin does.
+  *
+  * @param string $accessKey Access key about to be saved.
+  * @return void
+  */
+ private function checkAccessKey(string $accessKey): void
+ {
+  MobipaidApi::configure($accessKey);
+  $currencies = $this->storeCurrencies();
+
+  $check = MobipaidApi::getPosLink();
+  if (200 === $check['response']['code']) {
+   $this->addMissingCurrencies($check['body'], $currencies);
+   return;
+  }
+
+  // No point creating a POS link for a key the API refused or could not check.
+  if (in_array($check['response']['code'], self::POS_LINK_FINAL_CODES, true)) {
+   $this->setAccessKeyError($check);
+   return;
+  }
+
+  $result = MobipaidApi::createDefaultPosLink($currencies ?: ['ZAR', 'USD', 'EUR']);
+  if (200 !== $result['response']['code']) {
+   $this->setAccessKeyError($result);
+  }
+ }
+
+ /**
+  * Get the enabled store currencies as ISO 4217 codes.
+  *
+  * Customers can switch to any enabled currency, and orders are sent
+  * to Mobipaid in the currency the customer picked.
+  *
+  * @return string[] Upper-case currency codes.
+  */
+ private function storeCurrencies(): array
+ {
+  $this->load->model('localisation/currency');
+
+  $codes = [(string)$this->config->get('config_currency')];
+  foreach ($this->model_localisation_currency->getCurrencies() as $currency) {
+   if (!empty($currency['status'])) {
+    $codes[] = (string)$currency['code'];
+   }
+  }
+
+  return MobipaidPosLink::normalizeCurrencies($codes);
+ }
+
+ /**
+  * Add store currencies that the merchant's POS link does not accept yet.
+  *
+  * A POS link with custom checkout fields is left alone, because PUT /pos
+  * could drop their settings; the merchant adds the currency in Mobipaid.
+  *
+  * @param array $posLink GET /pos response body.
+  * @param string[] $currencies Store currencies.
+  * @return void
+  */
+ private function addMissingCurrencies(array $posLink, array $currencies): void
+ {
+  $missing = MobipaidPosLink::missingCurrencies($posLink, $currencies);
+  if (!$missing) {
+   return;
+  }
+
+  $list = implode(', ', $missing);
+  if (MobipaidPosLink::hasCustomFields($posLink)) {
+   $this->error['warning'] = sprintf($this->language->get('ERROR_POS_CURRENCY'), $list);
+   return;
+  }
+
+  $result = MobipaidApi::updatePosLink(MobipaidPosLink::updateBody($posLink, $missing));
+  if (200 === $result['response']['code']) {
+   return;
+  }
+
+  $message = $this->apiMessage($result);
+  $this->error['warning'] = '' === $message
+   ? sprintf($this->language->get('ERROR_POS_CURRENCY'), $list)
+   : sprintf($this->language->get('ERROR_POS_UPDATE'), $list, $message);
+ }
+
+ /**
+  * Set the access key error for a failed Mobipaid API response.
+  *
+  * Shows the API's own message when there is one; a network error
+  * or an empty message gets the generic "could not be checked" text.
+  *
+  * @param array $result Normalised API response.
+  * @return void
+  */
+ private function setAccessKeyError(array $result): void
+ {
+  // Code 0: the request never completed (network error), so the key was not checked.
+  $message = 0 === $result['response']['code'] ? '' : $this->apiMessage($result);
+
+  $this->error['access_key'] = '' === $message
+   ? $this->language->get('ERROR_ACCESS_KEY_CHECK')
+   : sprintf($this->language->get('ERROR_ACCESS_KEY_REJECTED'), $message);
+ }
+
+ /**
+  * Read the error message from a Mobipaid API response, escaped for HTML.
+  *
+  * The API uses "message" or "error_message"; OpenCart 3 does not escape
+  * Twig output, so the text is stripped and escaped here.
+  *
+  * @param array $result Normalised API response.
+  * @return string Escaped message, empty when there is none.
+  */
+ private function apiMessage(array $result): string
+ {
+  foreach (['message', 'error_message'] as $field) {
+   $message = $result['body'][$field] ?? '';
+   if (is_string($message) && '' !== trim($message)) {
+    return htmlspecialchars(trim(strip_tags($message)), ENT_QUOTES, 'UTF-8');
+   }
+  }
+
+  return '';
  }
 
  /**

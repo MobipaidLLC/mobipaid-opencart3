@@ -43,6 +43,28 @@ final class ApiTest extends TestCase
   $this->assertContains('User-Agent: Mobipaid-OpenCart/1.1.0', $this->apiCalls[0]['headers']);
  }
 
+ public function test_pos_link_update_is_a_single_put_with_json_body(): void
+ {
+  $this->apiResponds(null, [200, []]);
+
+  $response = \MobipaidApi::updatePosLink(['currency' => ['ZAR']]);
+
+  $this->assertSame(0, $response['response']['code']);
+  $this->assertCount(1, $this->apiCalls);
+  $this->assertSame('PUT', $this->apiCalls[0]['method']);
+  $this->assertSame('https://live.mobipaid.io/v2/pos', $this->apiCalls[0]['url']);
+  $this->assertSame('{"currency":["ZAR"]}', $this->apiCalls[0]['payload']);
+ }
+
+ public function test_default_pos_link_uses_given_currencies(): void
+ {
+  $this->apiResponds([200, []]);
+
+  \MobipaidApi::createDefaultPosLink(['NAD']);
+
+  $this->assertSame(['NAD'], json_decode($this->apiCalls[0]['payload'], true)['currency']);
+ }
+
  public function test_failed_post_is_not_retried(): void
  {
   $this->apiResponds(null, [200, []]);

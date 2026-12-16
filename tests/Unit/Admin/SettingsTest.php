@@ -55,6 +55,7 @@ final class SettingsTest extends TestCase
 
  public function test_valid_settings_are_saved_without_unknown_fields(): void
  {
+  $this->apiResponds([200, ['currency' => ['ZAR']]]);
   $this->post([
    'payment_mobipaid_access_key' => ' mp_test_newkey123 ',
    'payment_mobipaid_title' => 'Card &amp; wallets',
@@ -77,19 +78,124 @@ final class SettingsTest extends TestCase
    'payment_mobipaid_status' => 1,
    'payment_mobipaid_sort_order' => '2',
   ], $this->admin->saved['payment_mobipaid']);
+
   $this->assertSame('Success: You have modified the Mobipaid settings.', $this->registry->get('session')->data['success']);
   $this->assertSame('https://shop.test/index.php?route=marketplace/extension&user_token=tok&type=payment', $this->registry->get('response')->redirect);
   $this->assertStringContainsString('MODIFY `payment_id` VARCHAR(64)', $this->db->lastQuery());
+  $this->assertSame('https://test.mobipaid.io/v2/pos', $this->apiCalls[0]['url']);
+  $this->assertContains('Authorization: Bearer mp_test_newkey123', $this->apiCalls[0]['headers']);
  }
 
- public function test_empty_access_key_keeps_the_saved_key(): void
+ public function test_rejected_access_key_saves_nothing(): void
+ {
+  $this->apiResponds([401, ['message' => '<b>Access key</b> not found']]);
+  $this->post(['payment_mobipaid_access_key' => 'mp_live_wrongkey', 'payment_mobipaid_title' => 'New title']);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertSame('Mobipaid rejected the access key: Access key not found', $this->data()['error_access_key']);
+  $this->assertSame('Warning: Please check the form carefully for errors.', $this->data()['error_warning']);
+  $this->assertSame('New title', $this->data()['payment_mobipaid_title']);
+  $this->assertSame(['GET'], array_column($this->apiCalls, 'method'), 'No POS link is created for a refused key.');
+ }
+
+ public function test_unreachable_api_saves_nothing(): void
+ {
+  $this->apiResponds(null, null, null);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertStringStartsWith('The access key could not be checked with Mobipaid.', $this->data()['error_access_key']);
+ }
+
+ public function test_api_error_without_message_shows_generic_error(): void
+ {
+  $this->apiResponds([404, []], [500, ['message' => ['not', 'text']]]);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertStringStartsWith('The access key could not be checked with Mobipaid.', $this->data()['error_access_key']);
+ }
+
+ public function test_missing_pos_link_is_created_and_settings_are_saved(): void
+ {
+  $this->apiResponds([404, []], [200, ['id' => 'pos1']]);
+  $this->post([]);
+
+  $this->assertSame('mp_live_validkey', $this->admin->saved['payment_mobipaid']['payment_mobipaid_access_key']);
+  $this->assertSame('https://live.mobipaid.io/v2/pos', $this->apiCalls[1]['url']);
+  $this->assertSame('POST', $this->apiCalls[1]['method']);
+  $this->assertSame(['ZAR'], json_decode($this->apiCalls[1]['payload'], true)['currency'], 'Only enabled store currencies.');
+ }
+
+ public function test_suspended_account_stops_before_creating_a_pos_link(): void
+ {
+  $this->apiResponds([403, ['message' => 'Your account has been suspended']]);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertSame('Mobipaid rejected the access key: Your account has been suspended', $this->data()['error_access_key']);
+  $this->assertCount(1, $this->apiCalls);
+ }
+
+ public function test_missing_store_currency_is_added_to_the_pos_link(): void
+ {
+  $this->admin->currencies['EUR'] = ['code' => 'eur', 'status' => '1'];
+  $this->apiResponds(
+   [200, ['currency' => ['ZAR,NAD'], 'payment_methods' => ['APPLE_PAY'], 'tip_enabled' => false, 'ref_number_prefix' => null, 'db_transaction_id' => '1PO']],
+   [200, ['result' => 'success']]
+  );
+  $this->post([]);
+
+  $this->assertSame('mp_live_validkey', $this->admin->saved['payment_mobipaid']['payment_mobipaid_access_key']);
+  $this->assertSame('PUT', $this->apiCalls[1]['method']);
+  $this->assertSame('https://live.mobipaid.io/v2/pos', $this->apiCalls[1]['url']);
+  $this->assertSame(
+   ['payment_methods' => ['APPLE_PAY'], 'tip_enabled' => false, 'currency' => ['ZAR', 'NAD', 'EUR']],
+   json_decode($this->apiCalls[1]['payload'], true)
+  );
+ }
+
+ public function test_currency_the_api_refuses_to_add_saves_nothing(): void
+ {
+  $this->admin->currencies['USD']['status'] = '1';
+  $this->apiResponds([200, ['currency' => ['ZAR']]], [422, ['error_message' => 'merchant does not have access to <i>USD</i>']]);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertSame('Mobipaid could not add USD to your POS link: merchant does not have access to USD', $this->data()['error_warning']);
+ }
+
+ public function test_failed_pos_link_update_without_message_asks_to_add_the_currency(): void
+ {
+  $this->admin->currencies['USD']['status'] = '1';
+  $this->apiResponds([200, ['currency' => ['ZAR']]], [500, []]);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertStringStartsWith('Your Mobipaid POS link does not accept USD.', $this->data()['error_warning']);
+  $this->assertCount(2, $this->apiCalls, 'PUT is never retried.');
+ }
+
+ public function test_pos_link_with_custom_fields_is_not_updated(): void
+ {
+  $this->admin->currencies['USD']['status'] = '1';
+  $this->apiResponds([200, ['currency' => ['ZAR'], 'additional_info' => ['Product' => 'Shirt']]]);
+  $this->post([]);
+
+  $this->assertSame([], $this->admin->saved);
+  $this->assertStringStartsWith('Your Mobipaid POS link does not accept USD.', $this->data()['error_warning']);
+  $this->assertCount(1, $this->apiCalls);
+ }
+
+ public function test_empty_access_key_keeps_and_checks_the_saved_key(): void
  {
   $this->registry->get('config')->set('payment_mobipaid_access_key', 'mp_live_savedkey');
-
+  $this->apiResponds([200, ['currency' => ['ZAR']]]);
   $this->post(['payment_mobipaid_access_key' => '']);
 
   $this->assertSame('mp_live_savedkey', $this->admin->saved['payment_mobipaid']['payment_mobipaid_access_key']);
   $this->assertSame(0, $this->admin->saved['payment_mobipaid']['payment_mobipaid_status']);
+  $this->assertContains('Authorization: Bearer mp_live_savedkey', $this->apiCalls[0]['headers']);
  }
 
  public function test_access_key_is_required_and_validated(): void
@@ -101,6 +207,7 @@ final class SettingsTest extends TestCase
   $this->post(['payment_mobipaid_access_key' => "mp_live_x\r\nInjected: 1"]);
   $this->assertSame('The access key is not a valid Mobipaid access key.', $this->data(1)['error_access_key']);
   $this->assertSame([], $this->admin->saved);
+  $this->assertSame([], $this->apiCalls, 'A malformed key never reaches the API.');
  }
 
  public function test_order_statuses_geo_zone_and_sort_order_are_validated(): void

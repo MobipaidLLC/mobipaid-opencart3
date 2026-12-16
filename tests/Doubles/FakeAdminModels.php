@@ -4,10 +4,16 @@
 
 namespace Mobipaid\OpenCart\Test\Doubles;
 
-/** setting/setting, localisation/order_status and localisation/geo_zone models. */
+/** setting/setting, localisation/order_status, localisation/geo_zone and localisation/currency models. */
 final class FakeAdminModels
 {
  public array $saved = [];
+
+ /** Store currencies as OpenCart returns them, keyed by code. */
+ public array $currencies = [
+  'ZAR' => ['code' => 'ZAR', 'status' => '1'],
+  'USD' => ['code' => 'USD', 'status' => '0'],
+ ];
 
  public function editSetting(string $code, array $settings): void
  {
@@ -22,6 +28,11 @@ final class FakeAdminModels
    ['order_status_id' => '10', 'name' => 'Failed'],
    ['order_status_id' => '11', 'name' => 'Refunded'],
   ];
+ }
+
+ public function getCurrencies(): array
+ {
+  return $this->currencies;
  }
 
  public function getGeoZones(): array

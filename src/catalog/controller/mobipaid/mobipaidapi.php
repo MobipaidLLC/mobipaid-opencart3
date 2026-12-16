@@ -126,7 +126,7 @@ class MobipaidApi
  {
   $method = strtoupper($method);
 
-  if (!self::isAllowedUrl($url) || !in_array($method, ['GET', 'POST'], true)) {
+  if (!self::isAllowedUrl($url) || !in_array($method, ['GET', 'POST', 'PUT'], true)) {
    return self::errorResponse('Refused to call a non-Mobipaid URL or method.');
   }
 
@@ -141,7 +141,7 @@ class MobipaidApi
    'User-Agent: Mobipaid-OpenCart/' . self::VERSION,
   ];
 
-  $payload = 'POST' === $method ? (string)json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : '';
+  $payload = 'GET' !== $method ? (string)json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : '';
   $transport = self::$transport ?? [self::class, 'curlTransport'];
   $attempts = 'GET' === $method ? self::MAX_GET_ATTEMPTS : 1;
   $result = null;
@@ -173,7 +173,7 @@ class MobipaidApi
   * network errors return null so the caller can decide whether to retry.
   *
   * @param string $url Absolute URL.
-  * @param string $method GET or POST.
+  * @param string $method GET, POST or PUT.
   * @param array $headers Raw header lines.
   * @param string $payload JSON body, empty for GET.
   * @return array|null Status and body, or null on a network error.
@@ -184,7 +184,7 @@ class MobipaidApi
   curl_setopt_array($curl, [
    CURLOPT_URL => $url,
    CURLOPT_CUSTOMREQUEST => $method,
-   CURLOPT_POSTFIELDS => 'POST' === $method ? $payload : null,
+   CURLOPT_POSTFIELDS => 'GET' !== $method ? $payload : null,
    CURLOPT_HTTPHEADER => $headers,
    CURLOPT_RETURNTRANSFER => true,
    CURLOPT_TIMEOUT => self::TIMEOUT,
@@ -201,6 +201,57 @@ class MobipaidApi
   $failed = false === $body || 0 !== curl_errno($curl);
 
   return $failed ? null : ['status' => $status, 'body' => (string)$body];
+ }
+
+ /**
+  * Get the merchant's POS link.
+  *
+  * Used to check an access key before the settings are saved;
+  * the API answers 200 only for a key it accepts.
+  *
+  * @return array Normalised response.
+  */
+ public static function getPosLink(): array
+ {
+  return self::sendRequest(self::getApiUrl() . '/pos');
+ }
+
+ /**
+  * Create the default POS link for the merchant account.
+  *
+  * Called when no POS link exists yet; accepts the given currencies
+  * with tips, MOTO and the share button turned off.
+  *
+  * @param string[] $currencies Currencies the POS link accepts.
+  * @return array Normalised response.
+  */
+ public static function createDefaultPosLink(array $currencies = ['ZAR', 'USD', 'EUR']): array
+ {
+  $body = [
+   'currency' => array_values($currencies),
+   'auto_generate_ref_number' => 0,
+   'ref_number_suffix' => 1,
+   'ref_number_prefix' => 'MP',
+   'tip_enabled' => false,
+   'moto_enabled' => false,
+   'share_button_enabled' => false,
+  ];
+
+  return self::sendRequest(self::getApiUrl() . '/pos', $body, 'POST');
+ }
+
+ /**
+  * Replace the merchant's POS link settings.
+  *
+  * Sent once (PUT is never retried); PUT /pos resets every setting left
+  * out of the body, so build it with MobipaidPosLink::updateBody().
+  *
+  * @param array $body Complete POS link settings.
+  * @return array Normalised response.
+  */
+ public static function updatePosLink(array $body): array
+ {
+  return self::sendRequest(self::getApiUrl() . '/pos', $body, 'PUT');
  }
 
  /**
