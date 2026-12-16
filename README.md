@@ -54,7 +54,7 @@ The **Mobipaid for OpenCart 3** extension lets merchants accept card-not-present
 1. Copy the contents of `src/` into your OpenCart root, so `src/admin` merges into `admin` and `src/catalog` into `catalog`.
 2. Go to **Extensions > Extensions > Payments**, install **Mobipaid**, then click **Edit**.
 3. Enter your access key, check the order statuses and set **Status** to **Enabled**.
-4. To show the logo at checkout and refund from the order history, apply the two core edits in [docs/readme.txt](docs/readme.txt).
+4. Optional: to show the logo at checkout, apply the core edit in [docs/readme.txt](docs/readme.txt). Refunds work without edits.
 
 <!-- Available Settings -->
 

@@ -73,6 +73,30 @@ final class WebhookTest extends TestCase
   $this->assertSame('OK', $this->send($this->paymentResult())->output);
  }
 
+ public function test_full_payment_result_with_nested_response_is_accepted(): void
+ {
+  $response = $this->send(['response' => json_encode([
+   'status' => 'ACK',
+   'response' => ['id' => 'pay_7', 'amount' => '25.00', 'currency' => 'usd'],
+  ])]);
+
+  $this->assertSame('OK', $response->output);
+  $this->assertSame('Mobipaid payment successful (payment ID: pay_7).', $this->orders->history[0]['comment']);
+ }
+
+ public function test_amount_is_compared_at_the_currency_decimal_places(): void
+ {
+  $this->orders->orders[42]['currency_code'] = 'JPY';
+  $this->orders->orders[42]['total'] = '2500.0000';
+  $this->registry->get('currency')->decimals['JPY'] = 0;
+  $result = ['result' => 'ACK', 'payment_id' => 'pay_9', 'amount' => '2500.4', 'currency' => 'JPY'];
+  $token = \MobipaidSecurity::webhookToken('42', 'JPY', 'oc-42', self::SECRET);
+
+  $response = $this->send($result, ['order_id' => '42', 'mp_token' => $token]);
+
+  $this->assertSame('OK', $response->output);
+ }
+
  public function test_failed_result_moves_the_order_to_the_failed_status(): void
  {
   $response = $this->send(['response' => json_encode([

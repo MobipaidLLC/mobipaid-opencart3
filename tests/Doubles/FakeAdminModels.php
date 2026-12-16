@@ -4,10 +4,13 @@
 
 namespace Mobipaid\OpenCart\Test\Doubles;
 
-/** setting/setting, localisation/order_status, localisation/geo_zone and localisation/currency models. */
+/** setting/setting, setting/event and the localisation order_status, geo_zone and currency models. */
 final class FakeAdminModels
 {
  public array $saved = [];
+
+ /** Registered events, keyed by code. */
+ public array $events = [];
 
  /** Store currencies as OpenCart returns them, keyed by code. */
  public array $currencies = [
@@ -18,6 +21,16 @@ final class FakeAdminModels
  public function editSetting(string $code, array $settings): void
  {
   $this->saved[$code] = $settings;
+ }
+
+ public function addEvent(string $code, string $trigger, string $action): void
+ {
+  $this->events[$code] = [$trigger, $action];
+ }
+
+ public function deleteEventByCode(string $code): void
+ {
+  unset($this->events[$code]);
  }
 
  public function getOrderStatuses(): array

@@ -20,7 +20,7 @@ class MobipaidApi
  /**
   * Extension version, sent in the User-Agent header and shown in the admin.
   */
- public const VERSION = '1.1.0';
+ public const VERSION = '1.1.1';
 
  /**
   * Hosts this client is allowed to call; any other host is refused (SSRF protection).

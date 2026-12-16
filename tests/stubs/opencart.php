@@ -248,6 +248,14 @@ class Cart
 
 class Currency
 {
+ /** Decimal places by currency code; unlisted codes have 2. */
+ public array $decimals = [];
+
+ public function getDecimalPlace(string $currency): int
+ {
+  return $this->decimals[$currency] ?? 2;
+ }
+
  public function format($number, string $currency, $value = '', bool $format = true)
  {
   $amount = round((float)$number * ((float)$value ?: 1.0), 2);

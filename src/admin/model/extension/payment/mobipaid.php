@@ -31,6 +31,11 @@ class ModelExtensionPaymentMobipaid extends Model
  public const DEFAULT_REFUND_STATUS_ID = 11;
 
  /**
+  * Code of the event that refunds a payment when an admin sets the refund status.
+  */
+ public const REFUND_EVENT = 'mobipaid_refund';
+
+ /**
   * Create the Mobipaid tables.
   *
   * Uses CREATE TABLE IF NOT EXISTS, so installing again keeps
@@ -68,10 +73,10 @@ class ModelExtensionPaymentMobipaid extends Model
  }
 
  /**
-  * Bring tables created by 1.0.0 up to date.
+  * Bring an older install up to date.
   *
-  * Widens the payment ID column; run on install and on every
-  * settings save, and safe to run any number of times.
+  * Widens the payment ID column and registers the refund event; run on install
+  * and on every settings save, and safe to run any number of times.
   *
   * @return void
   */
@@ -80,5 +85,27 @@ class ModelExtensionPaymentMobipaid extends Model
   $this->db->query(
    "ALTER TABLE `" . DB_PREFIX . "payment_mobipaid_orders` MODIFY `payment_id` VARCHAR(64) NOT NULL"
   );
+
+  $this->load->model('setting/event');
+  $this->model_setting_event->deleteEventByCode(self::REFUND_EVENT);
+  $this->model_setting_event->addEvent(
+   self::REFUND_EVENT,
+   'catalog/controller/api/order/history/before',
+   'extension/payment/mobipaid/refundOnHistory'
+  );
+ }
+
+ /**
+  * Remove the refund event when the extension is uninstalled.
+  *
+  * The Mobipaid tables are kept, so past payments stay traceable
+  * and installing again restores everything.
+  *
+  * @return void
+  */
+ public function uninstall()
+ {
+  $this->load->model('setting/event');
+  $this->model_setting_event->deleteEventByCode(self::REFUND_EVENT);
  }
 }

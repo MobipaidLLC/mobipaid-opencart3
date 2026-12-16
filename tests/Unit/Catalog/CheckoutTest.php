@@ -82,6 +82,18 @@ final class CheckoutTest extends TestCase
   $this->assertStringContainsString('WARNING Mobipaid payment link failed for order #42 {"code":400,"message":"Currency not enabled"}', $this->log());
  }
 
+ public function test_unsupported_currency_gets_its_own_message(): void
+ {
+  $this->apiResponds([422, ['result' => 'failed', 'error_field' => 'currency', 'error_message' => 'Currency not supported']]);
+
+  $this->controller->index();
+
+  $this->assertSame(
+   'We are sorry, this currency is not supported. Please choose another currency or contact us.',
+   $this->registry->get('session')->data['error']
+  );
+ }
+
  public function test_non_https_payment_links_are_refused(): void
  {
   $this->apiResponds([200, ['result' => 'success', 'long_url' => 'javascript:alert(1)']]);

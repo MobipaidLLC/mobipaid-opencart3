@@ -64,6 +64,7 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
   $registry->set('model_account_order', $this->catalog);
   $registry->set('model_catalog_product', $this->catalog);
   $registry->set('model_setting_setting', $this->admin);
+  $registry->set('model_setting_event', $this->admin);
   $registry->set('model_localisation_order_status', $this->admin);
   $registry->set('model_localisation_geo_zone', $this->admin);
   $registry->set('model_localisation_currency', $this->admin);

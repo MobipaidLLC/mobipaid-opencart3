@@ -1,9 +1,9 @@
-Mobipaid for OpenCart 3 - core edits
-====================================
+Mobipaid for OpenCart 3 - optional core edit
+============================================
 
-The extension works without these edits. Apply them to show the Mobipaid
-logo at checkout and to refund payments from the order history.
-Back up both files first, and apply the edits again after an OpenCart update.
+The extension works without this edit. Apply it to show the Mobipaid logo
+at checkout. Back up the file first, and apply the edit again after an
+OpenCart update.
 
 
 1. Show the Mobipaid logo at checkout
@@ -24,48 +24,16 @@ with:
     {% endif %}
 
 
-2. Refund from the order history
---------------------------------
+2. Refunds need no edit
+-----------------------
 
-File: {your shop root folder}/catalog/controller/api/order.php
+Installing the extension, or saving its settings once, registers the
+OpenCart event "mobipaid_refund". Moving a Mobipaid order to the "Refund
+Order Status" then refunds the payment in full; when Mobipaid refuses, the
+status is not changed and the admin sees the error.
 
-In the history() method, replace:
-
-    if ($order_info) {
-        $this->model_checkout_order->addOrderHistory($order_id, $this->request->post['order_status_id'], $this->request->post['comment'], $this->request->post['notify'], $this->request->post['override']);
-
-        $json['success'] = $this->language->get('text_success');
-    } else {
-        $json['error'] = $this->language->get('error_not_found');
-    }
-
-with:
-
-    if ($order_info) {
-        if ($order_info['payment_code'] == 'mobipaid') {
-            $this->load->language('extension/payment/mobipaid');
-            $this->load->model('mobipaid/mobipaid');
-
-            $result = $this->model_mobipaid_mobipaid->refundPayment($order_info, $this->request->post['order_status_id']);
-
-            if ($result['status']) {
-                $this->model_checkout_order->addOrderHistory($order_id, $result['order_status_id'], $this->request->post['comment'], $this->request->post['notify'], $this->request->post['override']);
-                $json['success'] = $this->language->get($result['successMessage']);
-            } else {
-                $json['error'] = $this->language->get($result['errorMessage']);
-            }
-        } else {
-            $this->model_checkout_order->addOrderHistory($order_id, $this->request->post['order_status_id'], $this->request->post['comment'], $this->request->post['notify'], $this->request->post['override']);
-
-            $json['success'] = $this->language->get('text_success');
-        }
-    } else {
-        $json['error'] = $this->language->get('error_not_found');
-    }
-
-Moving a Mobipaid order to the "Refund Order Status" chosen in the extension
-settings refunds the payment in full. Every other status change is saved as
-before, and a payment that is already refunded is never refunded twice.
+If you applied the api/order.php refund edit from version 1.1.0, you may
+undo it. Keeping it is harmless: a payment is never refunded twice.
 
 
 3. Upgrading from 1.0.0
@@ -73,6 +41,6 @@ before, and a payment that is already refunded is never refunded twice.
 
 - Copy the new files over the old ones.
 - Open the Mobipaid settings and click Save once: this checks the order
-  statuses and upgrades the database table.
+  statuses, upgrades the database table and registers the refund event.
 - Payment links created before the upgrade cannot update their order;
   the customer has to pay again from a new checkout.

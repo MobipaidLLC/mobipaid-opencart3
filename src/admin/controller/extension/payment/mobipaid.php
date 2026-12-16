@@ -120,6 +120,20 @@ class ControllerExtensionPaymentMobipaid extends Controller
  }
 
  /**
+  * Remove the Mobipaid refund event when the extension is uninstalled.
+  *
+  * Called by OpenCart from Extensions > Payments; settings and
+  * payment records are left for a later reinstall.
+  *
+  * @return void
+  */
+ public function uninstall()
+ {
+  $this->load->model('extension/payment/mobipaid');
+  $this->model_extension_payment_mobipaid->uninstall();
+ }
+
+ /**
   * Validate the submitted settings.
   *
   * Checks the permission, the form fields and finally the access key with the

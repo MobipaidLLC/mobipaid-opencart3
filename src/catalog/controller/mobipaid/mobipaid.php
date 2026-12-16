@@ -81,14 +81,16 @@ class ControllerMobipaid extends Controller
   $this->load->language('extension/payment/mobipaid');
   $orderId = (int)($this->session->data['order_id'] ?? 0);
   $method = (string)($this->session->data['payment_method']['code'] ?? '');
-  $url = ($orderId > 0 && $method === $this->code) ? $this->createPaymentUrl($orderId) : null;
+  $link = ($orderId > 0 && $method === $this->code)
+   ? $this->createPaymentUrl($orderId)
+   : ['url' => null, 'error' => 'ERROR_PAYMENT_LINK'];
 
-  if (null === $url) {
-   $this->redirectError();
+  if (null === $link['url']) {
+   $this->redirectError($link['error']);
    return;
   }
 
-  $this->response->redirect($url);
+  $this->response->redirect($link['url']);
  }
 
  /**
@@ -165,16 +167,16 @@ class ControllerMobipaid extends Controller
   * link can update the order; the link must be an https URL.
   *
   * @param int $orderId Order ID from the session.
-  * @return string|null Payment page URL, or null on any error.
+  * @return array{url: ?string, error: string} Payment page URL, or null and the language key of the error.
   */
- private function createPaymentUrl(int $orderId): ?string
+ private function createPaymentUrl(int $orderId): array
  {
   $this->load->model('mobipaid/mobipaid');
   $this->load->model('checkout/order');
   $order = $this->model_checkout_order->getOrder($orderId);
 
   if (!$order) {
-   return null;
+   return ['url' => null, 'error' => 'ERROR_PAYMENT_LINK'];
   }
 
   $currency = (string)$order['currency_code'];
@@ -203,7 +205,7 @@ class ControllerMobipaid extends Controller
   $url = $response['body']['long_url'] ?? '';
 
   if ('success' === ($response['body']['result'] ?? '') && MobipaidSecurity::isHttpsUrl($url)) {
-   return $url;
+   return ['url' => $url, 'error' => ''];
   }
 
   $this->model_mobipaid_mobipaid->warning('Mobipaid payment link failed for order #' . $orderId, [
@@ -211,7 +213,9 @@ class ControllerMobipaid extends Controller
    'message' => MobipaidSecurity::plainText($response['body']['message'] ?? ''),
   ]);
 
-  return null;
+  $isCurrencyError = 'currency' === ($response['body']['error_field'] ?? '');
+
+  return ['url' => null, 'error' => $isCurrencyError ? 'ERROR_CURRENCY' : 'ERROR_PAYMENT_LINK'];
  }
 
  /**
@@ -220,11 +224,12 @@ class ControllerMobipaid extends Controller
   * A fixed translated message is shown, so nothing
   * from the gateway is ever rendered as HTML.
   *
+  * @param string $key Language key of the message.
   * @return void
   */
- private function redirectError()
+ private function redirectError(string $key)
  {
-  $this->session->data['error'] = $this->language->get('ERROR_PAYMENT_LINK');
+  $this->session->data['error'] = $this->language->get($key);
   $this->response->redirect($this->url->link('checkout/checkout', '', true));
  }
 
@@ -351,8 +356,8 @@ class ControllerMobipaid extends Controller
  /**
   * Apply an authenticated payment result to its order.
   *
-  * Amount and currency must match the order, and a paid order is never
-  * changed again, so repeated or replayed webhooks are safe.
+  * Amount (at the currency's decimal places) and currency must match the order,
+  * and a paid order is never changed again, so replayed webhooks are safe.
   *
   * @param array $order Order from checkout/order getOrder().
   * @param array $result Normalised payment result.
@@ -362,8 +367,9 @@ class ControllerMobipaid extends Controller
  {
   $log = $this->model_mobipaid_mobipaid;
   $orderId = (int)$order['order_id'];
+  $decimals = (int)$this->currency->getDecimalPlace((string)$order['currency_code']);
   $isMatch = strtoupper((string)$order['currency_code']) === $result['currency']
-   && MobipaidSecurity::amountsMatch($result['amount'], $this->orderAmount($order, $order['total']));
+   && MobipaidSecurity::amountsMatch($result['amount'], $this->orderAmount($order, $order['total']), $decimals);
 
   if (!$isMatch) {
    $log->warning('Mobipaid webhook rejected for order #' . $orderId . ': amount or currency does not match');
@@ -439,19 +445,21 @@ class ControllerMobipaid extends Controller
  /**
   * Pick the payment fields out of the webhook payload.
   *
-  * Non-scalar values are dropped, status and currency are upper-cased
-  * and the message is reduced to plain text.
+  * Top-level fields win over the nested `response` object; non-scalar values are dropped,
+  * status and currency are upper-cased and the message is reduced to plain text.
   *
   * @param array $payload Decoded payload.
   * @return array Normalised result with status, payment_id, currency, amount and message.
   */
  private function normalisePayload(array $payload): array
  {
+  $nested = is_array($payload['response'] ?? null) ? $payload['response'] : [];
+
   return [
-   'status' => strtoupper($this->scalar($payload['result'] ?? $payload['status'] ?? '')),
-   'payment_id' => $this->scalar($payload['payment_id'] ?? ''),
-   'currency' => strtoupper($this->scalar($payload['currency'] ?? '')),
-   'amount' => $this->scalar($payload['amount'] ?? ''),
+   'status' => strtoupper($this->scalar($payload['status'] ?? $payload['result'] ?? '')),
+   'payment_id' => $this->scalar($payload['payment_id'] ?? $nested['id'] ?? ''),
+   'currency' => strtoupper($this->scalar($payload['currency'] ?? $nested['currency'] ?? '')),
+   'amount' => $this->scalar($payload['amount'] ?? $nested['amount'] ?? ''),
    'message' => MobipaidSecurity::plainText($payload['message'] ?? $payload['result_description'] ?? ''),
   ];
  }

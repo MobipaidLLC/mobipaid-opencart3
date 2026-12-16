@@ -45,7 +45,7 @@ final class SettingsTest extends TestCase
   $this->assertSame('1', $data['payment_mobipaid_failed_status_id']);
   $this->assertSame(11, $data['payment_mobipaid_refund_status_id']);
   $this->assertSame('', $data['payment_mobipaid_sort_order']);
-  $this->assertSame('1.1.0', $data['version']);
+  $this->assertSame('1.1.1', $data['version']);
   $this->assertSame('', $data['error_warning']);
   $this->assertSame('https://shop.test/index.php?route=extension/payment/mobipaid&amp;user_token=tok', $data['action']);
   $this->assertSame('https://shop.test/index.php?route=marketplace/extension&amp;user_token=tok&amp;type=payment', $data['cancel']);
@@ -245,16 +245,28 @@ final class SettingsTest extends TestCase
   $this->assertStringContainsString('CREATE TABLE IF NOT EXISTS `oc_payment_mobipaid_data`', $this->db->queries[1]);
   $this->assertStringContainsString('ALTER TABLE `oc_payment_mobipaid_orders`', $this->db->queries[2]);
   $this->assertStringStartsWith('After installing the extension', $this->registry->get('language')->get('text_success'));
+  $this->assertSame(
+   ['mobipaid_refund' => ['catalog/controller/api/order/history/before', 'extension/payment/mobipaid/refundOnHistory']],
+   $this->admin->events
+  );
  }
 
- public function test_only_index_and_install_are_routable(): void
+ public function test_uninstall_removes_the_refund_event(): void
+ {
+  $this->controller->install();
+  $this->controller->uninstall();
+
+  $this->assertSame([], $this->admin->events);
+ }
+
+ public function test_only_index_install_and_uninstall_are_routable(): void
  {
   $public = array_map(
    static fn(\ReflectionMethod $m) => $m->getName(),
    (new \ReflectionClass(\ControllerExtensionPaymentMobipaid::class))->getMethods(\ReflectionMethod::IS_PUBLIC)
   );
 
-  $this->assertSame(['index', 'install', '__construct', '__get', '__set'], $public);
+  $this->assertSame(['index', 'install', 'uninstall', '__construct', '__get', '__set'], $public);
  }
 
  /** Submit the settings form with valid defaults plus the given fields. */

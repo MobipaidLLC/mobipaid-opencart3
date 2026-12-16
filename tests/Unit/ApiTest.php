@@ -40,7 +40,7 @@ final class ApiTest extends TestCase
   $this->assertSame('POST', $this->apiCalls[0]['method']);
   $this->assertSame('{"reference":"oc-1","name":"Café/1"}', $this->apiCalls[0]['payload']);
   $this->assertContains('Authorization: Bearer mp_live_validkey', $this->apiCalls[0]['headers']);
-  $this->assertContains('User-Agent: Mobipaid-OpenCart/1.1.0', $this->apiCalls[0]['headers']);
+  $this->assertContains('User-Agent: Mobipaid-OpenCart/1.1.1', $this->apiCalls[0]['headers']);
  }
 
  public function test_pos_link_update_is_a_single_put_with_json_body(): void

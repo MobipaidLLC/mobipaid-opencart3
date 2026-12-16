@@ -1,3 +1,11 @@
+## 1.1.1 - 16 Dec 2026 - shop version compatible OpenCart 3.0.3.9 - 3.0.5.1
+
+- refund from the order history without core edits (event mobipaid_refund)
+- read payment results sent inside a nested response object
+- compare webhook amounts at the currency's decimal places
+- show a clear message when the order currency is not supported
+- check the access key and add missing store currencies to the POS link before saving
+
 ## 1.1.0 - 15 Dec 2026 - shop version compatible OpenCart 3.0.3.9 - 3.0.5.1
 
 - update compatibility with opencart 3.0.5.1 and php 8.5 (minimum opencart 3.0.3.9, php 7.4)
